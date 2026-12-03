@@ -8,6 +8,7 @@ import {
   WhisperHttpClient,
 } from "./asr/whisper.js";
 import { AppServerCatalog } from "./catalog/app-server.js";
+import { readDesktopProjects } from "./catalog/desktop-projects.js";
 import {
   activateCodexThread,
   AppServerTaskCreator,
@@ -66,6 +67,7 @@ const controller = new BridgeController(
   () => shared.writable ? shared : taskCreator,
   {
     activateThread: (threadId) => activateCodexThread(codexThreadUrl(threadId)),
+    readDesktopProjects: () => readDesktopProjects(codexHome),
   },
 );
 const registry = await FileDeviceRegistry.open(join(dataRoot, "devices.json"));

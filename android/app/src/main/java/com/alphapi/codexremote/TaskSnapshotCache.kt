@@ -17,11 +17,15 @@ internal class TaskSnapshotCache(
 
     @Synchronized
     fun loadTasks(connectionKey: String): List<TaskDto> =
-        read<CachedTasks>(tasksFile(connectionKey))?.tasks.orEmpty()
+        loadTaskPage(connectionKey).tasks
 
     @Synchronized
-    fun saveTasks(connectionKey: String, tasks: List<TaskDto>) {
-        write(tasksFile(connectionKey), CachedTasks(tasks = tasks))
+    fun loadTaskPage(connectionKey: String): TasksResponse =
+        read<TasksResponse>(tasksFile(connectionKey)) ?: TasksResponse(emptyList())
+
+    @Synchronized
+    fun saveTasks(connectionKey: String, tasks: List<TaskDto>, projects: List<DesktopProjectDto>? = null) {
+        write(tasksFile(connectionKey), TasksResponse(tasks, projects))
         trim()
     }
 
@@ -103,12 +107,6 @@ internal class TaskSnapshotCache(
     private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray())
         .joinToString("") { "%02x".format(it) }
-
-    @Serializable
-    private data class CachedTasks(
-        val schema: Int = CACHE_SCHEMA,
-        val tasks: List<TaskDto>,
-    )
 
     @Serializable
     private data class CachedDetail(

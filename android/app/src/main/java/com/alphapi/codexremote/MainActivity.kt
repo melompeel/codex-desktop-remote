@@ -228,7 +228,7 @@ private fun RemoteHome(
     }
     var diffThreadId by remember { mutableStateOf<String?>(null) }
     var selectedProjectKey by rememberSaveable { mutableStateOf(OPEN_TASKS_KEY) }
-    val groups = remember(state.tasks) { groupTasksByProject(state.tasks) }
+    val groups = remember(state.tasks, state.projects) { groupTasksByProject(state.tasks, state.projects) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -242,6 +242,7 @@ private fun RemoteHome(
     val selectedProjectName = when (selectedProjectKey) {
         ProjectGroup.ALL_KEY -> "所有任务"
         OPEN_TASKS_KEY -> "最近任务"
+        ProjectGroup.UNASSIGNED_KEY -> "独立会话"
         else -> groups.firstOrNull { it.key == selectedProjectKey }?.name ?: "所有任务"
     }
 

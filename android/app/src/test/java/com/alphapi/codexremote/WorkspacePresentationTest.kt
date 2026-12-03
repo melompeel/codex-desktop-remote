@@ -21,19 +21,24 @@ class WorkspacePresentationTest {
     }
 
     @Test
-    fun groupsTasksByNormalizedWindowsWorkingDirectory() {
+    fun preservesDesktopProjectOrderAndMembershipRegardlessOfWorkingDirectory() {
         val groups = groupTasksByProject(
             listOf(
-                task("live", "C:\\Work\\Demo\\", ownerAvailable = true),
+                task("live", "D:\\Elsewhere", ownerAvailable = true).copy(projectId = "demo"),
                 task("history", "c:/work/demo"),
-                task("other", "D:\\Apps\\Other"),
+                task("other", "D:\\Apps\\Other").copy(projectId = "removed"),
                 task("unassigned", null),
+            ),
+            listOf(
+                DesktopProjectDto("empty", "Empty project"),
+                DesktopProjectDto("demo", "Renamed Demo", "C:/Work/Demo"),
             ),
         )
 
-        assertEquals(listOf("Demo", "Other", "未归属"), groups.map { it.name })
-        assertEquals(listOf("live", "history"), groups[0].tasks.map { it.threadId })
-        assertEquals("c:/work/demo", groups[0].key)
+        assertEquals(listOf("Empty project", "Renamed Demo", "独立会话"), groups.map { it.name })
+        assertEquals(emptyList<TaskDto>(), groups[0].tasks)
+        assertEquals(listOf("live"), groups[1].tasks.map { it.threadId })
+        assertEquals(listOf("history", "other", "unassigned"), groups[2].tasks.map { it.threadId })
         assertEquals(ProjectGroup.UNASSIGNED_KEY, groups.last().key)
     }
 

@@ -49,37 +49,22 @@ internal fun buildWorkspaceFileTree(files: List<WorkspaceFileDto>): List<FileTre
         .map(::freeze)
 }
 
-internal fun groupTasksByProject(tasks: List<TaskDto>): List<ProjectGroup> {
-    val assigned = linkedMapOf<String, MutableList<TaskDto>>()
-    val displayPaths = linkedMapOf<String, String>()
-    val displayLabels = linkedMapOf<String, String>()
-    val unassigned = mutableListOf<TaskDto>()
-
-    tasks.forEach { task ->
-        val path = task.cwd?.trim()?.takeIf(String::isNotEmpty)
-        if (path == null) {
-            unassigned += task
-        } else {
-            val key = task.cwdGroupKey ?: normalizeProjectKey(path)
-            displayPaths.putIfAbsent(key, path.trimEnd('/', '\\'))
-            task.cwdGroupLabel?.let { displayLabels.putIfAbsent(key, it) }
-            assigned.getOrPut(key) { mutableListOf() } += task
-        }
+internal fun groupTasksByProject(tasks: List<TaskDto>, projects: List<DesktopProjectDto>): List<ProjectGroup> {
+    val projectIds = projects.mapTo(mutableSetOf()) { it.id }
+    val assigned = tasks.groupBy { it.projectId?.takeIf(projectIds::contains) }
+    val groups = projects.map { project ->
+        ProjectGroup(
+            key = project.id,
+            name = project.name,
+            cwd = project.cwd,
+            tasks = sortProjectTasks(assigned[project.id].orEmpty()),
+        )
     }
 
-    val groups = assigned.map { (key, groupTasks) ->
-        val cwd = displayPaths.getValue(key)
-        ProjectGroup(
-            key = key,
-            name = displayLabels[key] ?: projectName(cwd),
-            cwd = cwd,
-            tasks = sortProjectTasks(groupTasks),
-        )
-    }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-
+    val unassigned = assigned[null].orEmpty()
     return if (unassigned.isEmpty()) groups else groups + ProjectGroup(
         key = ProjectGroup.UNASSIGNED_KEY,
-        name = "未归属",
+        name = "独立会话",
         cwd = null,
         tasks = sortProjectTasks(unassigned),
     )
@@ -102,18 +87,6 @@ internal fun retainRecentTasksDuringSync(
     }.map { it.copy(ownerAvailable = false) }
     return tasks + cached
 }
-
-internal fun normalizeProjectKey(cwd: String): String = cwd
-    .trim()
-    .replace('\\', '/')
-    .trimEnd('/')
-    .lowercase(Locale.ROOT)
-
-private fun projectName(cwd: String): String = cwd
-    .replace('\\', '/')
-    .trimEnd('/')
-    .substringAfterLast('/')
-    .ifBlank { cwd }
 
 private fun sortProjectTasks(tasks: List<TaskDto>): List<TaskDto> = tasks.sortedWith(
     compareByDescending<TaskDto> { it.ownerAvailable }

@@ -27,10 +27,17 @@ data class TaskDto(
     val updatedAt: Long? = null,
     val settings: ThreadSettingsDto? = null,
     val activeTurnId: String? = null,
+    val projectId: String? = null,
 )
 
 @Serializable
-data class TasksResponse(val tasks: List<TaskDto>)
+data class DesktopProjectDto(val id: String, val name: String, val cwd: String? = null)
+
+@Serializable
+data class TasksResponse(
+    val tasks: List<TaskDto>,
+    val projects: List<DesktopProjectDto>? = null,
+)
 
 @Serializable
 data class TimelineMediaDto(
@@ -331,6 +338,7 @@ data class RemoteState(
     val serverAddresses: List<SavedServerAddress> = emptyList(),
     val tasks: List<TaskDto> = emptyList(),
     val recentThreadIds: Set<String> = emptySet(),
+    val projects: List<DesktopProjectDto> = emptyList(),
     val taskDetail: TaskDetailDto? = null,
     val approvals: List<ApprovalDto> = emptyList(),
     val completedReviewThreadIds: Set<String> = emptySet(),

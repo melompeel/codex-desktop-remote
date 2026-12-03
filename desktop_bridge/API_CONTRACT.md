@@ -50,7 +50,10 @@ the current installed runtime; it does not contain a fixed model allowlist.
 
 ## Tasks
 
-`GET /v1/tasks` preserves the legacy `{ "tasks": [...] }` response. Supplying any of
+`GET /v1/tasks` returns `tasks` and, when project metadata is available, a `projects`
+array in Codex Desktop order. Each project has `id`, `name`, and an optional `cwd`.
+Use the task's optional `projectId` for membership. A task may have a working directory
+and still be an independent conversation. Supplying any of
 `query`, `archived`, `cursor`, or `limit` returns:
 
 ```json

@@ -76,7 +76,8 @@ class RemoteRepository private constructor(context: Context) {
         if (restoreJob?.isActive == true) return
         restoreJob = scope.launch {
             val saved = store.load() ?: return@launch
-            val cachedTasks = snapshotCache.loadTasks(cacheKey(saved))
+            val cached = snapshotCache.loadTaskPage(cacheKey(saved))
+            val cachedTasks = cached.tasks
             update {
                 it.copy(
                     configured = true,
@@ -86,6 +87,7 @@ class RemoteRepository private constructor(context: Context) {
                     connectionRouteMode = saved.routeMode,
                     serverAddresses = store.serverAddresses(),
                     tasks = cachedTasks,
+                    projects = cached.projects.orEmpty(),
                     recentThreadIds = rememberRecentThreads(cachedTasks, emptySet()),
                 )
             }
@@ -944,7 +946,8 @@ class RemoteRepository private constructor(context: Context) {
         api = null
         previousApi?.close()
         pendingReviewStore.clear()
-        val cachedTasks = snapshotCache.loadTasks(cacheKey(saved))
+        val cached = snapshotCache.loadTaskPage(cacheKey(saved))
+        val cachedTasks = cached.tasks
         mutableState.value = RemoteState(
             configured = true,
             loading = true,
@@ -954,6 +957,7 @@ class RemoteRepository private constructor(context: Context) {
             connectionRouteMode = saved.routeMode,
             serverAddresses = store.serverAddresses(),
             tasks = cachedTasks,
+            projects = cached.projects.orEmpty(),
             recentThreadIds = rememberRecentThreads(cachedTasks, emptySet()),
         )
         configure(saved)
@@ -1026,18 +1030,19 @@ class RemoteRepository private constructor(context: Context) {
             RefreshPayload(
                 capabilities = capabilities.await(),
                 models = models.await(),
-                tasks = tasks.await(),
+                taskPage = tasks.await(),
                 approvals = approvals.await(),
             )
         }
         if (api !== bridge) return
         val previous = mutableState.value
         val tasks = retainRecentTasksDuringSync(
-            payload.tasks,
+            payload.taskPage.tasks,
             previous.tasks,
             previous.recentThreadIds,
             health.ipc == "connected",
         )
+        val projects = payload.taskPage.projects ?: previous.projects
         val completedReviewThreadIds = pendingReviewStore.observe(tasks)
         val requestedSelection = mutableState.value.selectedThreadId
         val latestDetailResult = requestedSelection?.let { selected ->
@@ -1066,6 +1071,7 @@ class RemoteRepository private constructor(context: Context) {
             current.copy(
                 configured = true,
                 tasks = tasks,
+                projects = projects,
                 recentThreadIds = rememberRecentThreads(tasks, current.recentThreadIds),
                 taskDetail = resolved.detail,
                 approvals = payload.approvals,
@@ -1101,7 +1107,9 @@ class RemoteRepository private constructor(context: Context) {
             )
         }
         activeCacheKey()?.let { key ->
-            if (tasks != previous.tasks) runCatching { snapshotCache.saveTasks(key, tasks) }
+            if (tasks != previous.tasks || projects != previous.projects) {
+                runCatching { snapshotCache.saveTasks(key, tasks, projects) }
+            }
             detailToCache?.let { detail ->
                 runCatching { snapshotCache.saveDetail(key, detail) }
             }
@@ -1310,7 +1318,7 @@ private data class LocalAttachmentMetadata(val name: String, val mimeType: Strin
 private data class RefreshPayload(
     val capabilities: RemoteCapabilitiesDto,
     val models: List<ModelOptionDto>,
-    val tasks: List<TaskDto>,
+    val taskPage: TasksResponse,
     val approvals: List<ApprovalDto>,
 )
 

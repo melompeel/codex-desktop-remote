@@ -69,9 +69,9 @@ class BridgeApi(
         }
     }
 
-    suspend fun tasks(): List<TaskDto> =
+    suspend fun tasks(): TasksResponse =
         execute("GET", "/v1/tasks") { response ->
-            json.decodeFromString<TasksResponse>(response.body!!.string()).tasks
+            json.decodeFromString<TasksResponse>(response.body!!.string())
         }
 
     suspend fun health(): HealthDto =

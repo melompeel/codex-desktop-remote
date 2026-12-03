@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import type { DesktopProject } from "./desktop-projects.js";
 
 import type {
   CatalogThreadPage,
@@ -67,6 +68,19 @@ export class AppServerCatalog implements TaskCatalogPort {
       data: Array.isArray(result.data) ? result.data.filter(isRecord) : [],
       nextCursor: readString(result.nextCursor),
     };
+  }
+
+  async listProjects(): Promise<DesktopProject[]> {
+    const result = await this.readRequest("project/list", { limit: 100 });
+    const data = Array.isArray(result.data) ? result.data.filter(isRecord) : [];
+    return data.flatMap((project) => {
+      const id = readString(project.id);
+      const name = readString(project.name);
+      if (!id || !name) return [];
+      const roots = Array.isArray(project.roots) ? project.roots.filter(isRecord) : [];
+      const cwd = readString(roots[0]?.path);
+      return [{ id, name, ...(cwd ? { cwd } : {}) }];
+    });
   }
 
   async readThread(threadId: string): Promise<Record<string, unknown> | null> {
@@ -184,7 +198,7 @@ export class AppServerCatalog implements TaskCatalogPort {
   }
 
   private async readRequest(
-    method: "thread/list" | "thread/read" | "model/list",
+    method: "thread/list" | "thread/read" | "project/list" | "model/list",
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     let lastError = new Error("app-server-not-running");

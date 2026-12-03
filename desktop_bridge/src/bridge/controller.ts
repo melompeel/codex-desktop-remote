@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { projectSnapshot, type DesktopProject, type DesktopProjects } from "../catalog/desktop-projects.js";
 
 import type {
   MaterializedTask,
@@ -94,6 +95,7 @@ export type TaskSummary = {
   revision: number;
   pendingApprovals: number;
   ownerAvailable: boolean;
+  projectId?: string;
   updatedAt?: number;
   cwd?: string;
   cwdGroupKey?: string;
@@ -113,6 +115,7 @@ export type TaskListQuery = {
 export type TaskPage = {
   tasks: TaskSummary[];
   nextCursor: string | null;
+  projects?: DesktopProject[];
 };
 
 export type CatalogThreadPage = {
@@ -139,6 +142,7 @@ export type SendMessageResult = {
 export interface TaskCatalogPort {
   listThreads(limit?: number): Promise<Array<Record<string, unknown>>>;
   listThreadPage?(query: TaskListQuery): Promise<CatalogThreadPage>;
+  listProjects?(): Promise<DesktopProject[]>;
   hasThread?(threadId: string): Promise<boolean>;
   readThread?(threadId: string): Promise<Record<string, unknown> | null>;
   listModels?(refresh?: boolean): Promise<Array<Record<string, unknown>>>;
@@ -164,6 +168,7 @@ export type CreateTaskResult = {
 };
 
 export type OwnerHandoffOptions = {
+  readDesktopProjects?: () => Promise<DesktopProjects | null>;
   timeoutMs?: number;
   pollIntervalMs?: number;
   sleep?: (milliseconds: number) => Promise<void>;
@@ -182,6 +187,7 @@ export class BridgeController {
   private readonly ownerHandoffPollIntervalMs: number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private readonly activateThread: ((threadId: string) => Promise<void>) | undefined;
+  private readonly readDesktopProjects: (() => Promise<DesktopProjects | null>) | undefined;
 
   constructor(
     private readonly controlSource: CodexControlPort | (() => CodexControlPort),
@@ -195,6 +201,7 @@ export class BridgeController {
     this.sleep = ownerHandoff.sleep ?? ((milliseconds) =>
       new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.activateThread = ownerHandoff.activateThread;
+    this.readDesktopProjects = ownerHandoff.readDesktopProjects;
     if (
       this.ownerHandoffTimeoutMs <= 0 ||
       this.ownerHandoffPollIntervalMs <= 0
@@ -318,18 +325,21 @@ export class BridgeController {
   }
 
   async listTaskPage(query: TaskListQuery = {}): Promise<TaskPage> {
+    const projectSource = await this.getDesktopProjects();
     const approvals = this.store.listApprovals();
     const searchTerm = query.searchTerm?.trim().toLocaleLowerCase() ?? "";
     const live = (await Promise.all((query.archived ? [] : [...this.store.readThreads()])
       .map(async (thread) => {
         const metadata = await existingWorkspaceMetadata(thread.state);
         const updatedAt = taskUpdatedAt(thread.state);
+        const projectId = projectSource?.projectFor(thread.threadId, thread.state.projectId);
         return {
           threadId: thread.threadId,
           title: readString(thread.state.title) ?? "Untitled task",
           status: threadStatus(thread),
           revision: thread.revision,
           ownerAvailable: true,
+          ...(projectId ? { projectId } : {}),
           ...(updatedAt !== undefined ? { updatedAt } : {}),
           pendingApprovals: approvals.filter(
             (approval) => approval.threadId === thread.threadId,
@@ -338,7 +348,8 @@ export class BridgeController {
         } satisfies TaskSummary;
       })))
       .filter((task) => matchesTaskSearch(task, searchTerm));
-    if (!this.catalog) return { tasks: live, nextCursor: null };
+    const projects = projectSource?.projects;
+    if (!this.catalog) return { tasks: live, nextCursor: null, ...(projects ? { projects } : {}) };
     const byId = new Map<string, TaskSummary>(
       live.map((task) => [task.threadId, task]),
     );
@@ -352,8 +363,10 @@ export class BridgeController {
       const threadId = readString(raw.id);
       if (!threadId) continue;
       const updatedAt = taskUpdatedAt(raw);
+      const projectId = projectSource?.projectFor(threadId, raw.projectId);
       const existing = byId.get(threadId);
       if (existing) {
+        if (projectId) existing.projectId = projectId;
         if (updatedAt !== undefined) {
           existing.updatedAt = Math.max(existing.updatedAt ?? 0, updatedAt);
         }
@@ -367,12 +380,20 @@ export class BridgeController {
         revision: 0,
         pendingApprovals: 0,
         ownerAvailable: false,
+        ...(projectId ? { projectId } : {}),
         ...(updatedAt !== undefined ? { updatedAt } : {}),
         ...metadata,
       };
       byId.set(threadId, task);
     }
-    return { tasks: [...byId.values()], nextCursor: page.nextCursor };
+    return { tasks: [...byId.values()], nextCursor: page.nextCursor, ...(projects ? { projects } : {}) };
+  }
+
+  private async getDesktopProjects(): Promise<DesktopProjects | null> {
+    const desktop = await this.readDesktopProjects?.();
+    if (desktop) return desktop;
+    const projects = await this.catalog?.listProjects?.().catch(() => undefined);
+    return projects ? projectSnapshot(projects) : null;
   }
 
   async listModels(refresh = false): Promise<Array<Record<string, unknown>>> {

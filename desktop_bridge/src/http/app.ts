@@ -322,7 +322,7 @@ export function createBridgeApp(
         ["query", "searchTerm", "archived", "cursor", "limit"].includes(key),
       ),
     );
-    return hasPagingQuery ? page : { tasks: page.tasks };
+    return hasPagingQuery ? page : { tasks: page.tasks, projects: page.projects };
   });
 
   app.delete("/v1/devices/self", async (request) => {

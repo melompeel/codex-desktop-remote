@@ -109,6 +109,15 @@ internal fun ProjectDrawerContent(
             icon = { Icon(Icons.Default.History, null) },
             modifier = Modifier.padding(horizontal = 12.dp),
         )
+        groups.firstOrNull { it.key == ProjectGroup.UNASSIGNED_KEY }?.let { standalone ->
+            NavigationDrawerItem(
+                label = { DrawerLabel(standalone.name, standalone.tasks.size) },
+                selected = selectedKey == ProjectGroup.UNASSIGNED_KEY,
+                onClick = { onSelect(ProjectGroup.UNASSIGNED_KEY) },
+                icon = { Icon(Icons.Default.History, null) },
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
         HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
         Text(
             "项目",
@@ -117,7 +126,7 @@ internal fun ProjectDrawerContent(
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
         )
         LazyColumn(Modifier.weight(1f)) {
-            items(groups, key = { it.key }) { group ->
+            items(groups.filter { it.key != ProjectGroup.UNASSIGNED_KEY }, key = { it.key }) { group ->
                 NavigationDrawerItem(
                     label = { DrawerLabel(group.name, group.tasks.size) },
                     selected = selectedKey == group.key,
@@ -176,12 +185,12 @@ internal fun filteredProjectGroups(
     selectedKey: String,
     recentThreadIds: Set<String> = emptySet(),
 ): List<ProjectGroup> = when (selectedKey) {
-    ProjectGroup.ALL_KEY -> groups
+    ProjectGroup.ALL_KEY -> groups.filter { it.tasks.isNotEmpty() }
     OPEN_TASKS_KEY -> groups.mapNotNull { group ->
         group.tasks.filter { it.ownerAvailable || it.threadId in recentThreadIds }
             .takeIf(List<TaskDto>::isNotEmpty)?.let { group.copy(tasks = it) }
     }
-    else -> groups.filter { it.key == selectedKey }
+    else -> groups.filter { it.key == selectedKey && it.tasks.isNotEmpty() }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -233,7 +242,7 @@ internal fun ProjectTaskList(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         visibleGroups.forEach { group ->
-            item("header:${group.key}") {
+            if (selectedKey == ProjectGroup.ALL_KEY || selectedKey == OPEN_TASKS_KEY) item("header:${group.key}") {
                 Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp)) {
                     Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     group.cwd?.let {
