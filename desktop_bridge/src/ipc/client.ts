@@ -62,6 +62,7 @@ export class CodexIpcClient {
     if (this.connectPromise) return this.connectPromise;
     this.connectPromise = this.openAndInitialize()
       .catch((error) => {
+        this.setStatus("disconnected");
         this.emitError(error);
         this.scheduleReconnect();
         throw error;
@@ -134,7 +135,6 @@ export class CodexIpcClient {
   }
 
   private async openAndInitialize(): Promise<void> {
-    this.setStatus("connecting");
     const socket = await this.openSocket();
     if (this.disposed) {
       socket.destroy();
@@ -145,6 +145,7 @@ export class CodexIpcClient {
     socket.on("data", (chunk) => this.handleData(chunk));
     socket.on("error", (error) => this.emitError(error));
     socket.on("close", () => this.handleClose(socket));
+    this.setStatus("connecting");
 
     try {
       const response = await this.sendRequest(

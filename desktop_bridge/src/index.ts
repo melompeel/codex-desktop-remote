@@ -72,6 +72,7 @@ const transcriber = process.env.WHISPER_SERVER_URL
   : new UnavailableTranscriber();
 
 let requestShutdown = () => {};
+let lastIpcError: string | null = null;
 
 ipc.onBroadcast((frame) => {
   try {
@@ -85,6 +86,7 @@ ipc.onBroadcast((frame) => {
 ipc.onStatus((status) => {
   store.appendEvent("ipc.status", { status });
   if (status === "connected") {
+    lastIpcError = null;
     void controller.restoreFollowing();
     void adapter.requestFollowingStatus().catch((error) => {
       store.appendEvent("ipc.following_status_error", {
@@ -94,11 +96,11 @@ ipc.onStatus((status) => {
   }
 });
 ipc.onError((error) => {
+  if (error.message === lastIpcError) return;
+  lastIpcError = error.message;
   store.appendEvent("ipc.error", { error: error.message });
   console.error(`Codex IPC: ${error.message}`);
 });
-
-await Promise.allSettled([ipc.connect(), catalog.start()]);
 
 const app = createBridgeApp({
   controller,
@@ -141,6 +143,9 @@ const shutdown = async () => {
 requestShutdown = () => void shutdown();
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+
+void ipc.connect().catch(() => undefined);
+void catalog.start().catch(() => undefined);
 
 function lanAddresses(): string[] {
   return Object.values(networkInterfaces())

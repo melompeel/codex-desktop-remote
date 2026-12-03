@@ -129,6 +129,7 @@ describe("CodexIpcClient", () => {
       requestTimeoutMs: 500,
     });
     await expect(client.connect()).rejects.toThrow();
+    expect(client.status).toBe("disconnected");
 
     server = createServer((socket) => serveRouter(socket));
     await new Promise<void>((resolve) => server!.listen(port, "127.0.0.1", resolve));

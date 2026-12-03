@@ -269,6 +269,7 @@ class RemoteRepository private constructor(context: Context) {
             task = snapshot.tasks.firstOrNull { it.threadId == threadId },
             capabilities = snapshot.capabilities,
             activationInProgress = threadId in snapshot.activatingThreads,
+            ipcConnected = snapshot.ipcConnected,
         )
         cancelMediaLoads()
         cancelHistoryLoads()
@@ -328,11 +329,13 @@ class RemoteRepository private constructor(context: Context) {
                 val openResults = if (bridge != null) {
                     loadTaskWhileOpening(
                         openTask = {
-                            if (openAction == TaskOpenAction.ACTIVATE) {
-                                bridge.activateTask(threadId)
-                            } else {
-                                bridge.follow(threadId)
-                                if (generation == selectionGeneration) followedThreadId = threadId
+                            when (openAction) {
+                                TaskOpenAction.ACTIVATE -> bridge.activateTask(threadId)
+                                TaskOpenAction.FOLLOW -> {
+                                    bridge.follow(threadId)
+                                    if (generation == selectionGeneration) followedThreadId = threadId
+                                }
+                                TaskOpenAction.HISTORY, TaskOpenAction.WAIT -> Unit
                             }
                         },
                         loadHistory = { bridge.taskDetail(threadId) },

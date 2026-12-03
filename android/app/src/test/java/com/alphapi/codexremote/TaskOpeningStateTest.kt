@@ -10,11 +10,11 @@ class TaskOpeningStateTest {
         val live = task(ownerAvailable = true)
         val capabilities = RemoteCapabilitiesDto(taskActivation = true)
 
-        assertEquals(TaskOpenAction.ACTIVATE, taskOpenAction(historical, capabilities, false))
-        assertEquals(TaskOpenAction.FOLLOW, taskOpenAction(live, capabilities, false))
+        assertEquals(TaskOpenAction.ACTIVATE, taskOpenAction(historical, capabilities, false, ipcConnected = true))
+        assertEquals(TaskOpenAction.FOLLOW, taskOpenAction(live, capabilities, false, ipcConnected = true))
         assertEquals(
             TaskOpenAction.FOLLOW,
-            taskOpenAction(historical, RemoteCapabilitiesDto(taskActivation = false), false),
+            taskOpenAction(historical, RemoteCapabilitiesDto(taskActivation = false), false, ipcConnected = true),
         )
     }
 
@@ -26,8 +26,24 @@ class TaskOpeningStateTest {
                 task(ownerAvailable = false),
                 RemoteCapabilitiesDto(taskActivation = true),
                 activationInProgress = true,
+                ipcConnected = true,
             ),
         )
+    }
+
+    @Test
+    fun opensHistoryWhenTheDesktopPipeIsUnavailable() {
+        for (ownerAvailable in listOf(false, true)) {
+            assertEquals(
+                TaskOpenAction.HISTORY,
+                taskOpenAction(
+                    task(ownerAvailable),
+                    RemoteCapabilitiesDto(taskActivation = true),
+                    activationInProgress = false,
+                    ipcConnected = false,
+                ),
+            )
+        }
     }
 
     private fun task(ownerAvailable: Boolean) = TaskDto(

@@ -118,6 +118,7 @@ internal fun TaskConversationPane(
     task: TaskDto,
     detail: TaskDetailDto?,
     canWrite: Boolean,
+    ipcConnected: Boolean = true,
     activating: Boolean = false,
     syncing: Boolean = false,
     loadingOlderHistory: Boolean = false,
@@ -168,7 +169,7 @@ internal fun TaskConversationPane(
     } else DeliveryMode.START
 
     Column(Modifier.fillMaxSize()) {
-        taskConnectionPresentation(task.ownerAvailable, activating, syncing)?.let {
+        taskConnectionPresentation(task.ownerAvailable, activating, syncing, ipcConnected)?.let {
             ConnectionBanner(it)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {

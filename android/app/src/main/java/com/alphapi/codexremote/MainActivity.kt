@@ -227,6 +227,11 @@ private fun RemoteHome(
     }
     var diffThreadId by remember { mutableStateOf<String?>(null) }
     var selectedProjectKey by rememberSaveable { mutableStateOf(OPEN_TASKS_KEY) }
+    val visibleProjectKey = if (selectedProjectKey == OPEN_TASKS_KEY && state.connected && !state.ipcConnected) {
+        ProjectGroup.ALL_KEY
+    } else {
+        selectedProjectKey
+    }
     val groups = remember(state.tasks) { groupTasksByProject(state.tasks) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -237,7 +242,7 @@ private fun RemoteHome(
     val selectedSyncing = selected?.threadId?.let { it in state.syncingThreadIds } == true
     val canWrite = selected?.ownerAvailable == true && state.writeSupported &&
         state.connected && state.ipcConnected
-    val selectedProjectName = when (selectedProjectKey) {
+    val selectedProjectName = when (visibleProjectKey) {
         ProjectGroup.ALL_KEY -> "所有任务"
         OPEN_TASKS_KEY -> "最近任务"
         else -> groups.firstOrNull { it.key == selectedProjectKey }?.name ?: "所有任务"
@@ -305,7 +310,7 @@ private fun RemoteHome(
         drawerContent = {
             ProjectDrawerContent(
                 groups = groups,
-                selectedKey = selectedProjectKey,
+                selectedKey = visibleProjectKey,
                 activeServerUrl = state.serverUrl,
                 onSelect = { key ->
                     selectedProjectKey = key
@@ -425,7 +430,7 @@ private fun RemoteHome(
                         state = state,
                         repository = repository,
                         groups = groups,
-                        selectedProjectKey = selectedProjectKey,
+                        selectedProjectKey = visibleProjectKey,
                         detailOpen = detailOpen,
                         onOpenDetail = { detailOpen = true },
                         onOpenSettings = { settingsThreadId = it },
@@ -934,6 +939,7 @@ private fun TasksPane(
         task = selected,
         detail = state.taskDetail?.takeIf { it.threadId == selected.threadId },
         canWrite = canWrite,
+        ipcConnected = state.ipcConnected,
         activating = selected.threadId in state.activatingThreads,
         syncing = selected.threadId in state.syncingThreadIds,
         loadingOlderHistory = selected.threadId in state.loadingOlderHistoryThreads,

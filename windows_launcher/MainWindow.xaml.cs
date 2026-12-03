@@ -162,7 +162,7 @@ public partial class MainWindow : Window
         OverallDot.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(
             running && status!.Ipc == "connected" ? "#19A974" : running ? "#E09F3E" : "#9AA3A0"));
         OverallStatusText.Text = running
-            ? status!.Ipc == "connected" ? "运行正常" : "Bridge 已启动，等待桌面连接"
+            ? status!.Ipc == "connected" ? "运行正常" : "Bridge 在线，桌面连接尚未就绪"
             : "Bridge 未运行";
         BridgeStatusText.Text = running ? $"运行中  PID {status!.Bridge.Pid}" : "未运行";
         IpcStatusText.Text = running ? IpcLabel(status!.Ipc) : "--";
@@ -175,7 +175,7 @@ public partial class MainWindow : Window
         PairingCodeText.Text = status?.Pairing.Code ?? "------";
         ListenIpText.Text = status?.Bridge.Host ?? "0.0.0.0";
         FooterText.Text = running
-            ? $"监听 {status!.Bridge.Host}:{status.Bridge.Port} · Node {status.Bridge.RuntimeVersion ?? "--"}"
+            ? $"监听 {status!.Bridge.Host}:{status.Bridge.Port} · Codex CLI {status.Bridge.RuntimeVersion ?? "--"}"
             : "Bridge 未运行";
 
         _addresses.Clear();
@@ -621,7 +621,7 @@ public partial class MainWindow : Window
     {
         "connected" => "已连接",
         "connecting" => "正在连接",
-        "disconnected" => "未连接",
+        "disconnected" => "未连接 · 自动重试",
         _ => status,
     };
 

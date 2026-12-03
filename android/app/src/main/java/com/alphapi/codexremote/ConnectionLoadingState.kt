@@ -11,7 +11,12 @@ internal fun taskConnectionPresentation(
     ownerAvailable: Boolean,
     activating: Boolean,
     syncing: Boolean,
+    ipcConnected: Boolean = true,
 ): ConnectionStatusPresentation? = when {
+    !ipcConnected -> ConnectionStatusPresentation(
+        text = "桌面实时连接不可用，当前可查看历史",
+        isError = false,
+    )
     ownerAvailable -> null
     activating || syncing -> ConnectionStatusPresentation(
         text = "正在连接桌面任务，当前显示已加载的历史记录",
@@ -47,8 +52,8 @@ internal fun connectionStatusPresentation(state: RemoteState): ConnectionStatusP
         isError = false,
     )
     !state.ipcConnected -> ConnectionStatusPresentation(
-        text = "Codex Desktop 未连接",
-        isError = true,
+        text = "Bridge 已连接 · 当前可查看历史",
+        isError = false,
     )
     state.taskListLoading -> ConnectionStatusPresentation(
         text = "Codex Desktop ${state.desktopVersion ?: "已连接"} · 正在加载任务",
