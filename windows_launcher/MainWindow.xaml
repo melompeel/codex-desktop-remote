@@ -152,8 +152,7 @@
                     <Button x:Name="StartButton" Content="启动 Bridge" Style="{StaticResource PrimaryButton}" Click="Start_Click" Margin="0,0,8,0" />
                     <Button x:Name="StopButton" Content="停止" Click="Stop_Click" Margin="0,0,8,0" />
                     <Button x:Name="RestartButton" Content="重新启动" Click="Restart_Click" Margin="0,0,8,0" />
-                    <Button Content="打开 Codex Desktop" Click="OpenCodex_Click" Margin="0,0,8,0" />
-                    <Button x:Name="OrdinaryDesktopButton" Content="接入原图标" Click="OrdinaryDesktop_Click" />
+                    <Button Content="打开 Codex Desktop" Click="OpenCodex_Click" />
                 </StackPanel>
 
                 <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6" Padding="18" Margin="0,16,0,0">
@@ -181,9 +180,12 @@
 
                 <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6" Padding="18" Margin="0,16,0,0">
                     <Grid>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                         <CheckBox x:Name="AutostartCheckBox" Content="登录 Windows 后自动启动" Checked="Autostart_Changed" Unchecked="Autostart_Changed" />
                         <CheckBox Grid.Column="1" x:Name="CloseToTrayCheckBox" Content="关闭窗口后在系统托盘继续运行" IsChecked="True" Checked="CloseToTray_Changed" Unchecked="CloseToTray_Changed" />
+                        <CheckBox Grid.Row="1" Grid.ColumnSpan="2" x:Name="AutoConnectDesktopCheckBox" Margin="0,10,0,0"
+                                  Content="从 Codex 原图标启动时自动连接" Checked="AutoConnectDesktop_Changed" Unchecked="AutoConnectDesktop_Changed" />
                     </Grid>
                 </Border>
 

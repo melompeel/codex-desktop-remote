@@ -20,6 +20,20 @@ public sealed class BridgeManager : IDisposable
 
     public async Task<LocalBridgeStatus> StartAsync(int port, CancellationToken cancellationToken = default)
     {
+        var status = await StartBridgeAsync(port, cancellationToken);
+        try
+        {
+            await ConfigureDesktopLaunchAsync(new LauncherSettingsStore().Load().AutoConnectDesktop, cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            Log($"Codex 原图标自动连接设置失败：{error.Message}");
+        }
+        return status;
+    }
+
+    private async Task<LocalBridgeStatus> StartBridgeAsync(int port, CancellationToken cancellationToken)
+    {
         var existing = await _client.GetStatusAsync(port, cancellationToken);
         if (existing is not null)
         {
@@ -106,12 +120,20 @@ public sealed class BridgeManager : IDisposable
             "shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App") { UseShellExecute = true });
     }
 
-    internal async Task EnableOrdinaryDesktopAsync(int port, CancellationToken cancellationToken = default)
+    internal async Task ConfigureDesktopLaunchAsync(bool autoConnect, CancellationToken cancellationToken = default)
     {
+        if (!autoConnect)
+        {
+            if (OrdinaryDesktop.Disable())
+                Log("下次打开 Codex 时将使用默认启动方式。");
+            return;
+        }
+
         var bridgeRoot = FindBridgeRoot();
-        await StartAsync(port, cancellationToken);
-        await OrdinaryDesktop.EnableAsync(FindNodeExecutable(),
+        var enabled = await OrdinaryDesktop.EnableAsync(FindNodeExecutable(),
             Path.Combine(bridgeRoot, "dist", "runtime", "native-desktop-relay.js"), cancellationToken);
+        if (enabled)
+            Log("已设置 Codex 原图标自动连接。若 Codex 已经打开，请等任务结束后完全退出，再从原图标打开。");
     }
 
     public async Task<LocalBridgeStatus> OpenRemoteDesktopAsync(

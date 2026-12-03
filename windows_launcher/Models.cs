@@ -43,4 +43,8 @@ public sealed record DeviceInfo(
         .ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 }
 
-public sealed record LauncherSettings(int Port = 8766, bool CloseToTray = true, bool StartBridgeOnLaunch = true);
+public sealed record LauncherSettings(
+    int Port = 8766,
+    bool CloseToTray = true,
+    bool StartBridgeOnLaunch = true,
+    bool AutoConnectDesktop = true);

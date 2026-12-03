@@ -15,17 +15,17 @@ Codex Remote Windows 管理器
 
 新版 Codex Desktop 实时连接
 -------------------------
-1. 在管理器点一次“接入原图标”。设置作用于当前 Windows 用户。
-2. 等当前任务结束后完全退出 Codex Desktop，再从开始菜单或任务栏的原图标打开。
+1. 启动 Windows 管理器。Bridge 启动后会为当前 Windows 用户设置 Codex 原图标自动连接。
+2. 如果设置时 Codex Desktop 已经打开，请等当前任务结束后完全退出，再从开始菜单或任务栏的原图标打开。
 3. 管理器显示“已连接 · App Server”后，手机继续使用原地址、端口和授权。
 
 原图标接入模式下，Bridge 重启后会重新连接正在运行的 Codex App Server。
-如需恢复原来的启动方式，在管理器点“取消原图标接入”，下次启动 Codex 时生效。
+如需恢复默认启动方式，在管理器下方取消勾选“从 Codex 原图标启动时自动连接”，下次启动 Codex 时生效。
 也可以用 Windows 包内的“Open Codex Remote.cmd”或管理器内的“打开 Codex Desktop”。
 共享 App Server 支持实时消息、调整方向、停止任务和审批。桌面排队功能暂未同步。
 
 如果 Codex 显示“Windows 设置未完成”，请完成 Codex 内的设置及 Windows 管理员确认。
-如果系统服务或受保护的 Core 注册仍报错，可以取消原图标接入，完全退出后再从官方图标启动并完成 Windows 设置。
+如果系统服务或受保护的 Core 注册仍报错，可以关闭原图标自动连接，完全退出后再从官方图标启动并完成 Windows 设置。
 
 软件更新
 --------

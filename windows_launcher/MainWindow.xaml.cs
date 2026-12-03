@@ -55,11 +55,11 @@ public partial class MainWindow : Window
         PortTextBox.Text = _settings.Port.ToString();
         CloseToTrayCheckBox.IsChecked = _settings.CloseToTray;
         AutostartCheckBox.IsChecked = AutostartService.IsEnabled();
+        AutoConnectDesktopCheckBox.IsChecked = _settings.AutoConnectDesktop;
         AddressItems.ItemsSource = _addresses;
         DeviceItems.ItemsSource = _devices;
 
         _manager = new BridgeManager(_client, VersionLabel);
-        UpdateOrdinaryDesktopButton();
         _manager.LogReceived += AppendLog;
         AppendLog($"Windows 管理器 {VersionLabel}");
         _pollTimer.Tick += async (_, _) => await RefreshAndRecoverAsync();
@@ -234,6 +234,7 @@ public partial class MainWindow : Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
+        AutoConnectDesktopCheckBox.IsEnabled = !busy;
         StartButton.IsEnabled = !busy && _status is null;
         StopButton.IsEnabled = !busy && _status is not null;
         RestartButton.IsEnabled = !busy && _status is not null;
@@ -367,38 +368,6 @@ public partial class MainWindow : Window
 
     private async void OpenCodex_Click(object sender, RoutedEventArgs e) => await OpenRemoteDesktopAsync();
 
-    private void UpdateOrdinaryDesktopButton() =>
-        OrdinaryDesktopButton.Content = OrdinaryDesktop.IsEnabled ? "取消原图标接入" : "接入原图标";
-
-    private async void OrdinaryDesktop_Click(object sender, RoutedEventArgs e)
-    {
-        if (_busy) return;
-        try
-        {
-            SetBusy(true);
-            OrdinaryDesktopButton.IsEnabled = false;
-            if (OrdinaryDesktop.IsEnabled)
-            {
-                OrdinaryDesktop.Disable();
-                AppendLog("已取消原图标接入，下次打开 Codex 时生效。");
-            }
-            else
-            {
-                await _manager.EnableOrdinaryDesktopAsync(CurrentPort);
-                _restartWhenMissing = true;
-                AppendLog("原图标接入已启用。请等任务结束后完全退出 Codex，再用原图标打开。");
-            }
-        }
-        catch (Exception error) { MessageBox.Show(this, error.Message, "Codex Remote"); }
-        finally
-        {
-            UpdateOrdinaryDesktopButton();
-            OrdinaryDesktopButton.IsEnabled = true;
-            SetBusy(false);
-            await RefreshStatusAsync();
-        }
-    }
-
     private async Task OpenRemoteDesktopAsync()
     {
         if (_busy) return;
@@ -528,6 +497,25 @@ public partial class MainWindow : Window
         if (_initializing) return;
         _settings = _settings with { CloseToTray = CloseToTrayCheckBox.IsChecked == true };
         _settingsStore.Save(_settings);
+    }
+
+    private async void AutoConnectDesktop_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing || _busy) return;
+        try
+        {
+            SetBusy(true);
+            var settings = _settings with { AutoConnectDesktop = AutoConnectDesktopCheckBox.IsChecked == true };
+            _settingsStore.Save(settings);
+            _settings = settings;
+            await _manager.ConfigureDesktopLaunchAsync(settings.AutoConnectDesktop);
+        }
+        catch (Exception error)
+        {
+            AutoConnectDesktopCheckBox.IsChecked = _settings.AutoConnectDesktop;
+            MessageBox.Show(this, error.Message, "Codex Remote", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { SetBusy(false); }
     }
 
     private void SavePort()
