@@ -44,7 +44,7 @@ public partial class MainWindow : Window
     private string? _downloadedUpdatePath;
     private bool _checkingUpdate;
 
-    public MainWindow(bool smokeMode = false)
+    public MainWindow(bool smokeMode = false, bool openCodex = false)
     {
         InitializeComponent();
         ManagerVersionText.Text = VersionLabel;
@@ -70,12 +70,14 @@ public partial class MainWindow : Window
         {
             _pollTimer.Start();
             _countdownTimer.Start();
-            if (_settings.StartBridgeOnLaunch)
+            if (openCodex)
+                await OpenRemoteDesktopAsync();
+            else if (_settings.StartBridgeOnLaunch)
                 await RunOperationAsync(() => _manager.StartAsync(CurrentPort));
             else
                 await RefreshStatusAsync();
             _ = CheckForUpdatesAsync(interactive: false);
-            if (Environment.GetCommandLineArgs().Contains("--minimized", StringComparer.OrdinalIgnoreCase))
+            if (openCodex || Environment.GetCommandLineArgs().Contains("--minimized", StringComparer.OrdinalIgnoreCase))
                 HideToTray(showNotice: false);
         };
     }
@@ -162,7 +164,11 @@ public partial class MainWindow : Window
         OverallDot.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(
             running && status!.Ipc == "connected" ? "#19A974" : running ? "#E09F3E" : "#9AA3A0"));
         OverallStatusText.Text = running
-            ? status!.Ipc == "connected" ? "运行正常" : "Bridge 在线，桌面连接尚未就绪"
+            ? status!.Ipc == "connected"
+                ? status.Bridge.DesktopSandboxSetup == "failed"
+                    ? "桌面已连接，Windows 设置未完成"
+                    : "运行正常"
+                : "Bridge 在线，桌面连接尚未就绪"
             : "Bridge 未运行";
         BridgeStatusText.Text = running ? $"运行中  PID {status!.Bridge.Pid}" : "未运行";
         IpcStatusText.Text = status?.Bridge.DesktopTransport == "app-server"
@@ -358,27 +364,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OpenCodex_Click(object sender, RoutedEventArgs e)
+    private async void OpenCodex_Click(object sender, RoutedEventArgs e) => await OpenRemoteDesktopAsync();
+
+    private async Task OpenRemoteDesktopAsync()
     {
         if (_busy) return;
         try
         {
-            if (_status?.Ipc == "connected")
-            {
-                BridgeManager.OpenCodexDesktop();
-            }
-            else if (BridgeManager.IsCodexDesktopRunning())
-            {
-                MessageBox.Show(this, "请先完全退出 ChatGPT/Codex Desktop，再从这里打开以启用实时控制。",
-                    "Codex Remote", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-            else
-            {
-                SetBusy(true);
-                var status = await _manager.StartAsync(CurrentPort);
-                ApplyStatus(status);
-                await _client.OpenSharedDesktopAsync(CurrentPort);
-            }
+            SetBusy(true);
+            _restartWhenMissing = true;
+            ApplyStatus(await _manager.OpenRemoteDesktopAsync(CurrentPort));
         }
         catch (Exception error) { MessageBox.Show(this, error.Message, "Codex Remote"); }
         finally { SetBusy(false); }

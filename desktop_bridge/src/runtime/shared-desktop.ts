@@ -31,6 +31,7 @@ interface DesktopSession {
   socket: WebSocket;
   child: ChildProcessWithoutNullStreams;
   ready: boolean;
+  sandboxSetup: "failed" | "complete" | null;
   pending: Map<RpcId, Pending>;
   frontendCalls: Map<RpcId, string>;
   requests: Map<RpcId, Json>;
@@ -53,6 +54,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   ) {}
 
   get writable() { return this.session?.ready === true; }
+  get sandboxSetup() { return this.session?.sandboxSetup ?? null; }
   get compatibility() {
     return {
       supported: true,
@@ -216,7 +218,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
       if (socket.readyState !== socket.OPEN) return;
       const child = this.spawnServer(executable);
       const session: DesktopSession = {
-        socket, child, ready: false, pending: new Map(), frontendCalls: new Map(),
+        socket, child, ready: false, sandboxSetup: null, pending: new Map(), frontendCalls: new Map(),
         requests: new Map(), answered: new Set(), threads: new Map(),
       };
       active = this.session = session;
@@ -299,6 +301,11 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   }
 
   private applyNotification(session: DesktopSession, method: string, params: Json): void {
+    if (method === "windowsSandbox/setupCompleted" && typeof params.success === "boolean") {
+      session.sandboxSetup = params.success ? "complete" : "failed";
+      if (!params.success) console.warn("Codex Desktop reported incomplete Windows Sandbox setup.");
+      return;
+    }
     if (method === "thread/started") {
       const thread = record(params.thread);
       if (thread) this.ingestThread(session, thread);

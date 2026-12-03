@@ -42,6 +42,7 @@ Copy-Item (Join-Path $bridgeRoot "dist\*") (Join-Path $packagedBridge "dist") -R
 Copy-Item (Join-Path $bridgeRoot "package.json") $packagedBridge
 Copy-Item (Join-Path $bridgeRoot "package-lock.json") $packagedBridge
 Copy-Item (Join-Path $PSScriptRoot "WINDOWS_README.txt") $output
+Copy-Item (Join-Path $PSScriptRoot "Open Codex Remote.cmd") $output
 
 Push-Location $packagedBridge
 try {

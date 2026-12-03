@@ -16,10 +16,14 @@ Codex Remote Windows 管理器
 新版 Codex Desktop 实时连接
 -------------------------
 如果管理器显示桌面未连接，先等桌面中的任务结束，然后完全退出 ChatGPT/Codex Desktop。
-在管理器中点击“打开 Codex Desktop”，等到“桌面连接”显示“已连接 · App Server”，再从手机打开会话。
+双击 Windows 包内的“Open Codex Remote.cmd”即可直接启动远控版 Codex Desktop。也可以在管理器里点击“打开 Codex Desktop”。
+桌面连接显示“已连接 · App Server”后，即可从手机打开会话。开始菜单的官方图标会按官方默认方式启动。
 手机继续使用原有的地址、端口和授权。App Server 使用单独的本机端口。
 此连接模式下，停止或重启 Bridge 会结束它启动的 App Server。重启后，请再次完全退出桌面并从管理器打开。
 共享 App Server 支持实时消息、调整方向、停止任务和审批。桌面排队功能暂未同步。
+
+如果 Codex 显示“Windows 设置未完成”，请完成 Codex 内的设置及 Windows 管理员确认。
+如果系统服务或受保护的 Core 注册仍报错，可以先从官方图标正常启动 Codex，完成 Windows 设置后再退出并使用远控入口。
 
 软件更新
 --------

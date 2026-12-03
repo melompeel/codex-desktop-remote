@@ -102,6 +102,33 @@ public sealed class BridgeManager : IDisposable
             "shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App") { UseShellExecute = true });
     }
 
+    public async Task<LocalBridgeStatus> OpenRemoteDesktopAsync(
+        int port, bool allowBridgeStart = true, CancellationToken cancellationToken = default)
+    {
+        var status = await _client.GetStatusAsync(port, cancellationToken);
+        if (status?.Ipc == "connected")
+        {
+            OpenCodexDesktop();
+            return status;
+        }
+        if (IsCodexDesktopRunning())
+            throw new InvalidOperationException("请先完全退出已打开的 ChatGPT/Codex Desktop，再使用远控入口启动。");
+
+        if (status is null && !allowBridgeStart)
+            throw new InvalidOperationException("Bridge 尚未运行，请先在托盘管理器中启动 Bridge。");
+        if (allowBridgeStart)
+            await StartAsync(port, cancellationToken);
+        await _client.OpenSharedDesktopAsync(port, cancellationToken);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(25);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var current = await _client.GetStatusAsync(port, cancellationToken);
+            if (current?.Ipc == "connected") return current;
+            await Task.Delay(350, cancellationToken);
+        }
+        throw new TimeoutException("Codex Desktop 尚未接入远控。若正在更新或等待 Windows 设置，请完成后重新使用远控入口。");
+    }
+
     public static bool IsCodexDesktopRunning()
     {
         foreach (var process in Process.GetProcessesByName("ChatGPT"))

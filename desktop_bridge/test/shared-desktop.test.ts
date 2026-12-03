@@ -15,6 +15,12 @@ lines.on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") send({ id, result: {} });
   if (method === "thread/resume") send({ id, result: { thread } });
+  if (method === "windowsSandbox/setupStart") {
+    send({ id, result: { started: true } });
+    send({ method: "windowsSandbox/setupCompleted", params: {
+      mode: params.mode, success: false, error: "fixture provisioning failure"
+    } });
+  }
   if (method === "turn/start") {
     thread.turns.push({ id: "turn-1", status: "inProgress", items: [] });
     send({ id, result: { turn: thread.turns[0] } });
@@ -65,6 +71,15 @@ describe("Shared Desktop App Server", () => {
     send({ id: 1, method: "initialize", params: {} });
     await vi.waitFor(() => expect(received).toContainEqual({ id: 1, result: {} }));
     expect(shared.writable).toBe(true);
+    send({ id: 8, method: "windowsSandbox/setupStart", params: { mode: "elevated" } });
+    await vi.waitFor(() => {
+      expect(shared.sandboxSetup).toBe("failed");
+      expect(received).toContainEqual({ id: 8, result: { started: true } });
+      expect(received).toContainEqual({ method: "windowsSandbox/setupCompleted", params: {
+        mode: "elevated", success: false, error: "fixture provisioning failure",
+      } });
+      expect(shared.writable).toBe(true);
+    });
     send({ id: 2, method: "thread/resume", params: { threadId: "thread-1" } });
     await vi.waitFor(() => expect(store.getThread("thread-1")?.state.title).toBe("Desktop task"));
     const bridge = new BridgeController(shared, store);

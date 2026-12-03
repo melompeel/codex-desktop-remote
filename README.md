@@ -84,7 +84,7 @@ Android 如果提示“禁止安装未知应用”，请临时允许当前文件
 ## 五、日常使用
 
 1. 双击 Windows 包内的 `CodexRemoteManager.exe`。
-2. 如果管理器显示桌面未连接，完全退出 ChatGPT/Codex Desktop，再点击管理器的“打开 Codex Desktop”。新版桌面会接入本机 App Server，管理器显示“已连接 · App Server”后即可继续。
+2. 如果管理器显示桌面未连接，完全退出 ChatGPT/Codex Desktop，再点击管理器的“打开 Codex Desktop”。日常也可以双击包内的 `Open Codex Remote.cmd` 直接启动并接入本机 App Server。
 3. 打开手机 App，进入对应项目和任务。
 4. 在底部输入框发送消息，或使用手机输入法的语音按钮。
 

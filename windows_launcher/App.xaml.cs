@@ -7,16 +7,36 @@ namespace CodexRemoteManager;
 public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstance;
+    private bool _ownsSingleInstance;
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         var smokeDeviceList = e.Args.Contains("--smoke-device-list", StringComparer.OrdinalIgnoreCase);
+        var openCodex = !smokeDeviceList && e.Args.Contains("--open-codex", StringComparer.OrdinalIgnoreCase);
         var mutexName = smokeDeviceList
             ? $"CodexDesktopRemoteManager.Smoke.{Environment.ProcessId}"
             : "CodexDesktopRemoteManager.SingleInstance";
         _singleInstance = new Mutex(true, mutexName, out var createdNew);
+        _ownsSingleInstance = createdNew;
         if (!createdNew)
         {
+            if (openCodex)
+            {
+                try
+                {
+                    using var client = new LocalBridgeClient();
+                    var port = new LauncherSettingsStore().Load().Port;
+                    using var manager = new BridgeManager(client, "");
+                    await manager.OpenRemoteDesktopAsync(port, allowBridgeStart: false);
+                    Shutdown(0);
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(error.Message, "Codex Remote", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    Shutdown(1);
+                }
+                return;
+            }
             MessageBox.Show("Codex Remote 管理器已经在运行。请查看任务栏右下角的托盘图标。",
                 "Codex Remote", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
@@ -24,7 +44,7 @@ public partial class App : System.Windows.Application
         }
 
         base.OnStartup(e);
-        var window = new MainWindow(smokeDeviceList);
+        var window = new MainWindow(smokeDeviceList, openCodex);
         if (smokeDeviceList)
         {
             try
@@ -48,7 +68,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _singleInstance?.ReleaseMutex();
+        if (_ownsSingleInstance) _singleInstance?.ReleaseMutex();
         _singleInstance?.Dispose();
         base.OnExit(e);
     }

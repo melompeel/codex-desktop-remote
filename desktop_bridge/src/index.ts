@@ -130,6 +130,7 @@ const app = createBridgeApp({
     desktopVersion,
     runtimeVersion: runtime.version,
     desktopTransport: shared.writable ? "app-server" : ipc.status === "connected" ? "ipc" : null,
+    desktopSandboxSetup: shared.sandboxSetup,
     addresses: lanAddresses().map((address) => ({
       address,
       kind: isTailscaleAddress(address) ? "tailscale" : "lan",

@@ -578,7 +578,6 @@ describe("Bridge HTTP API", () => {
       undefined,
       catalog,
       creator,
-      { timeoutMs: 1, pollIntervalMs: 1, sleep: async () => undefined },
     );
     const token = (await registry.issue("device-create", "Pixel", "android")).token;
     const capabilitiesPath = "/v1/capabilities";
@@ -674,7 +673,6 @@ describe("Bridge HTTP API", () => {
         },
       },
       creator,
-      { timeoutMs: 1, pollIntervalMs: 1, sleep: async () => undefined },
     );
     control.failStart = true;
     const token = (await registry.issue("device-partial", "Pixel", "android")).token;
