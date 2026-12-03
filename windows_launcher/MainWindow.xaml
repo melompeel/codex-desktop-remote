@@ -52,7 +52,7 @@
                             </Grid>
                             <Grid Margin="0,0,0,9">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="桌面连接 IPC" Foreground="{StaticResource MutedBrush}" />
+                                <TextBlock Text="桌面连接" Foreground="{StaticResource MutedBrush}" />
                                 <TextBlock Grid.Column="1" x:Name="IpcStatusText" Text="--" FontWeight="SemiBold" />
                             </Grid>
                             <Grid Margin="0,0,0,9">

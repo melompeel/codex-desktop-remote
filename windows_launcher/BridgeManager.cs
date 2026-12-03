@@ -102,6 +102,27 @@ public sealed class BridgeManager : IDisposable
             "shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App") { UseShellExecute = true });
     }
 
+    public static bool IsCodexDesktopRunning()
+    {
+        foreach (var process in Process.GetProcessesByName("ChatGPT"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.MainModule?.FileName.Contains(
+                        @"\OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) == true)
+                        return true;
+                }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    // This process may have exited during enumeration.
+                }
+            }
+        }
+        return false;
+    }
+
     private async Task<bool> TryRecoverUnresponsiveBridgeAsync(int port, CancellationToken cancellationToken)
     {
         var expectedEntries = FindKnownBridgeEntries();

@@ -46,6 +46,7 @@ export type BridgeAppDependencies = {
   attachments?: AttachmentStore;
   localStatus?: () => Record<string, unknown>;
   requestShutdown?: () => void;
+  openDesktop?: () => Promise<void>;
 };
 
 export type BridgeAppOptions = {
@@ -224,6 +225,13 @@ export function createBridgeApp(
     if (!existing) return reply.code(404).send({ error: "device-not-found" });
     await dependencies.registry.revoke(deviceId);
     return { ok: true };
+  });
+
+  app.post("/v1/local/desktop/open", async (request, reply) => {
+    if (request.headers.origin) return reply.code(403).send({ error: "local-access-only" });
+    if (!dependencies.openDesktop) return reply.code(503).send({ error: "desktop-launch-unavailable" });
+    await dependencies.openDesktop();
+    return reply.code(202).send({ ok: true });
   });
 
   app.post("/v1/local/shutdown", async (_request, reply) => {

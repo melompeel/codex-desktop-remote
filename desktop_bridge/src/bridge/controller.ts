@@ -184,10 +184,10 @@ export class BridgeController {
   private readonly activateThread: ((threadId: string) => Promise<void>) | undefined;
 
   constructor(
-    private readonly control: CodexControlPort,
+    private readonly controlSource: CodexControlPort | (() => CodexControlPort),
     readonly store: BridgeStore,
     private readonly catalog?: TaskCatalogPort,
-    private readonly taskCreator?: TaskCreatorPort,
+    private readonly taskCreatorSource?: TaskCreatorPort | (() => TaskCreatorPort),
     ownerHandoff: OwnerHandoffOptions = {},
   ) {
     this.ownerHandoffTimeoutMs = ownerHandoff.timeoutMs ?? 30_000;
@@ -203,6 +203,14 @@ export class BridgeController {
     }
   }
 
+  private get control(): CodexControlPort {
+    return typeof this.controlSource === "function" ? this.controlSource() : this.controlSource;
+  }
+
+  private get taskCreator(): TaskCreatorPort | undefined {
+    return typeof this.taskCreatorSource === "function" ? this.taskCreatorSource() : this.taskCreatorSource;
+  }
+
   get compatibility(): CodexControlPort["compatibility"] {
     return this.control.compatibility;
   }
@@ -215,7 +223,7 @@ export class BridgeController {
       taskActivation: this.control.writable && Boolean(
         this.activateThread && (this.catalog?.hasThread || this.catalog?.readThread),
       ),
-      deliveries: ["auto", "start", "steer", "queue"],
+      deliveries: this.control.setQueuedFollowUps ? ["auto", "start", "steer", "queue"] : ["auto", "start", "steer"],
       queue: Boolean(this.control.setQueuedFollowUps),
       modelSettings: Boolean(this.control.updateThreadSettings && this.catalog?.listModels),
       diff: true,

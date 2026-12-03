@@ -165,7 +165,9 @@ public partial class MainWindow : Window
             ? status!.Ipc == "connected" ? "运行正常" : "Bridge 在线，桌面连接尚未就绪"
             : "Bridge 未运行";
         BridgeStatusText.Text = running ? $"运行中  PID {status!.Bridge.Pid}" : "未运行";
-        IpcStatusText.Text = running ? IpcLabel(status!.Ipc) : "--";
+        IpcStatusText.Text = status?.Bridge.DesktopTransport == "app-server"
+            ? "已连接 · App Server"
+            : running ? IpcLabel(status!.Ipc) : "--";
         DesktopVersionText.Text = status?.Bridge.DesktopVersion ?? "--";
         DeviceCountText.Text = running ? $"{status!.Devices.Count} 台" : "--";
         _devices.Clear();
@@ -356,10 +358,30 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OpenCodex_Click(object sender, RoutedEventArgs e)
+    private async void OpenCodex_Click(object sender, RoutedEventArgs e)
     {
-        try { BridgeManager.OpenCodexDesktop(); }
+        if (_busy) return;
+        try
+        {
+            if (_status?.Ipc == "connected")
+            {
+                BridgeManager.OpenCodexDesktop();
+            }
+            else if (BridgeManager.IsCodexDesktopRunning())
+            {
+                MessageBox.Show(this, "请先完全退出 ChatGPT/Codex Desktop，再从这里打开以启用实时控制。",
+                    "Codex Remote", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                SetBusy(true);
+                var status = await _manager.StartAsync(CurrentPort);
+                ApplyStatus(status);
+                await _client.OpenSharedDesktopAsync(CurrentPort);
+            }
+        }
         catch (Exception error) { MessageBox.Show(this, error.Message, "Codex Remote"); }
+        finally { SetBusy(false); }
     }
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e) =>

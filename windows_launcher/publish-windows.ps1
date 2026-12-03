@@ -8,6 +8,7 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $bridgeRoot = Join-Path $projectRoot "desktop_bridge"
 $output = Join-Path $PSScriptRoot "release\$OutputName"
+$buildOutput = Join-Path $PSScriptRoot "release\.build-$OutputName"
 $node = "C:\Program Files\node-win-x64\node.exe"
 
 if (-not (Test-Path $node)) {
@@ -27,6 +28,7 @@ if (Test-Path $output) { Remove-Item $output -Recurse -Force }
     -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:DebugType=None -p:DebugSymbols=false `
+    "-p:BaseOutputPath=$buildOutput/" `
     --source "https://api.nuget.org/v3/index.json" `
     -o $output
 if ($LASTEXITCODE -ne 0) { throw "Windows manager publish failed." }

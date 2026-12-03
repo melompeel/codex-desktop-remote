@@ -56,6 +56,13 @@ public sealed class LocalBridgeClient : IDisposable
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task OpenSharedDesktopAsync(int port, CancellationToken cancellationToken = default)
+    {
+        using var response = await _http.PostAsJsonAsync(
+            $"http://127.0.0.1:{port}/v1/local/desktop/open", new { }, cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+
     public void Dispose() => _http.Dispose();
 
     private sealed record RotatePairingResponse(

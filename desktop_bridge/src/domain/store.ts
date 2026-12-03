@@ -109,6 +109,13 @@ export class BridgeStore {
     return [...this.threads.values()].map((thread) => structuredClone(thread));
   }
 
+  removeLiveThread(threadId: string): void {
+    if (!this.threads.delete(threadId)) return;
+    this.queues.delete(threadId);
+    this.syncApprovals(threadId, {});
+    this.appendEvent("task.live_disconnected", {}, threadId);
+  }
+
   applyQueueSnapshot(
     threadId: string,
     messages: Array<Record<string, unknown>>,

@@ -1,5 +1,5 @@
 import { homedir, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { AttachmentStore } from "./attachments/store.js";
 import { BridgeController } from "./bridge/controller.js";
@@ -27,8 +27,10 @@ import {
 } from "./security/device-registry.js";
 import {
   detectDesktopPackageVersion,
+  findCodexDesktopAppExecutable,
   findCodexRuntime,
 } from "./runtime/desktop.js";
+import { SharedDesktop } from "./runtime/shared-desktop.js";
 
 const host = process.env.BRIDGE_HOST ?? "0.0.0.0";
 const port = Number(process.env.BRIDGE_PORT ?? 8765);
@@ -53,11 +55,15 @@ const catalog = new AppServerCatalog(async () => (await findCodexRuntime()).exec
 const taskCreator = new AppServerTaskCreator(
   () => openStdioAppServer(runtime.executable),
 );
+const shared = new SharedDesktop(store, async () => {
+  const desktop = await findCodexDesktopAppExecutable();
+  return desktop ? join(dirname(desktop), "resources", "codex.exe") : runtime.executable;
+}, desktopVersion);
 const controller = new BridgeController(
-  adapter,
+  () => shared.writable ? shared : adapter,
   store,
   catalog,
-  taskCreator,
+  () => shared.writable ? shared : taskCreator,
   {
     activateThread: (threadId) => activateCodexThread(codexThreadUrl(threadId)),
   },
@@ -73,8 +79,11 @@ const transcriber = process.env.WHISPER_SERVER_URL
 
 let requestShutdown = () => {};
 let lastIpcError: string | null = null;
+const desktopStatus = () => shared.writable ? "connected" : ipc.status;
+shared.onConnectionChange(() => store.appendEvent("ipc.status", { status: desktopStatus() }));
 
 ipc.onBroadcast((frame) => {
+  if (shared.writable) return;
   try {
     controller.ingestIpcFrame(frame);
   } catch (error) {
@@ -84,6 +93,7 @@ ipc.onBroadcast((frame) => {
   }
 });
 ipc.onStatus((status) => {
+  if (shared.writable) return;
   store.appendEvent("ipc.status", { status });
   if (status === "connected") {
     lastIpcError = null;
@@ -107,7 +117,7 @@ const app = createBridgeApp({
   store,
   registry,
   pairing,
-  ipcStatus: () => ipc.status,
+  ipcStatus: desktopStatus,
   asrStatus: () => transcriber.status(),
   transcriber,
   attachments,
@@ -119,6 +129,7 @@ const app = createBridgeApp({
     buildId,
     desktopVersion,
     runtimeVersion: runtime.version,
+    desktopTransport: shared.writable ? "app-server" : ipc.status === "connected" ? "ipc" : null,
     addresses: lanAddresses().map((address) => ({
       address,
       kind: isTailscaleAddress(address) ? "tailscale" : "lan",
@@ -126,8 +137,14 @@ const app = createBridgeApp({
     })),
   }),
   requestShutdown: () => requestShutdown(),
+  openDesktop: () => shared.openDesktop(),
 });
 
+try {
+  await shared.listen();
+} catch {
+  console.error("Could not start the loopback App Server listener.");
+}
 await app.listen({ host, port });
 console.log(`Codex Desktop Android Remote Bridge listening on ${host}:${port}`);
 console.log(`Codex Desktop ${desktopVersion ?? "connected"}`);
@@ -137,6 +154,7 @@ for (const address of lanAddresses()) console.log(`LAN URL: http://${address}:${
 const shutdown = async () => {
   ipc.dispose();
   catalog.dispose();
+  await shared.close();
   await app.close();
   process.exit(0);
 };

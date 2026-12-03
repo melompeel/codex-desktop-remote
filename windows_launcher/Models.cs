@@ -16,6 +16,7 @@ public sealed record BridgeRuntimeInfo(
     [property: JsonPropertyName("buildId")] string? BuildId,
     [property: JsonPropertyName("desktopVersion")] string? DesktopVersion,
     [property: JsonPropertyName("runtimeVersion")] string? RuntimeVersion,
+    [property: JsonPropertyName("desktopTransport")] string? DesktopTransport,
     [property: JsonPropertyName("addresses")] IReadOnlyList<BridgeAddress>? Addresses);
 
 public sealed record BridgeAddress(

@@ -1,0 +1,497 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { EventEmitter } from "node:events";
+import { isDeepStrictEqual } from "node:util";
+
+import Fastify from "fastify";
+import websocket from "@fastify/websocket";
+import type WebSocket from "ws";
+
+import type { CodexControlPort, TaskCreatorPort } from "../bridge/controller.js";
+import type { BridgeStore } from "../domain/store.js";
+import type { ApprovalDecision, ApprovalKind, TurnMessageOptions } from "../ipc/adapter.js";
+import type { IpcFrame } from "../ipc/types.js";
+import { findCodexDesktopAppExecutable } from "./desktop.js";
+
+type Json = Record<string, unknown>;
+type RpcId = string | number;
+type Pending = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+
+const APPROVALS = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+  "item/tool/requestUserInput",
+]);
+const MAX_BYTES = 64 * 1024 * 1024;
+const RESERVED_PREFIX = "codex-remote:";
+
+interface DesktopSession {
+  socket: WebSocket;
+  child: ChildProcessWithoutNullStreams;
+  ready: boolean;
+  pending: Map<RpcId, Pending>;
+  frontendCalls: Map<RpcId, string>;
+  requests: Map<RpcId, Json>;
+  answered: Set<RpcId>;
+  threads: Map<string, Json>;
+}
+
+export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
+  private readonly app = Fastify({ logger: false });
+  private readonly route = "/desktop/" + randomBytes(32).toString("base64url");
+  private readonly events = new EventEmitter();
+  private session: DesktopSession | null = null;
+  private desktopUrl: string | null = null;
+
+  constructor(
+    private readonly store: BridgeStore,
+    private readonly resolveServer: () => Promise<string>,
+    private readonly desktopVersion: string | null,
+    private readonly spawnServer = spawnLocalServer,
+  ) {}
+
+  get writable() { return this.session?.ready === true; }
+  get compatibility() {
+    return {
+      supported: true,
+      verified: false,
+      mode: "best-effort" as const,
+      expected: "App Server JSON-RPC",
+      installed: this.desktopVersion,
+    };
+  }
+
+  async listen(): Promise<string> {
+    await this.app.register(websocket, { options: { maxPayload: MAX_BYTES } });
+    this.app.get(this.route, {
+      websocket: true,
+      preValidation: async (request, reply) => {
+        if (request.headers.origin || request.socket.remoteAddress !== "127.0.0.1") {
+          await reply.code(403).send();
+        }
+      },
+    }, (socket) => this.accept(socket));
+    const address = await this.app.listen({ host: "127.0.0.1", port: 0 });
+    this.desktopUrl = address.replace(/^http:/, "ws:") + this.route;
+    return this.desktopUrl;
+  }
+
+  onConnectionChange(callback: () => void): void {
+    this.events.on("connection", callback);
+  }
+
+  async openDesktop(): Promise<void> {
+    if (this.writable) return;
+    if (!this.desktopUrl) throw new Error("desktop-app-server-unavailable");
+    const executable = await findCodexDesktopAppExecutable();
+    if (!executable) throw new Error("desktop-executable-not-found");
+    const child = spawn(executable, [], {
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        CODEX_APP_SERVER_WS_URL: this.desktopUrl,
+        CODEX_APP_SERVER_FORCE_CLI: "0",
+      },
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    child.unref();
+  }
+
+  async close(): Promise<void> {
+    this.desktopUrl = null;
+    if (this.session) this.disconnect(this.session);
+    await this.app.close();
+  }
+
+  async discoverOwner(threadId: string): Promise<string> {
+    if (!this.session?.ready || !this.session.threads.has(threadId)) {
+      throw new Error("desktop-owner-unavailable");
+    }
+    return "shared-app-server";
+  }
+
+  async loadHistory(threadId: string): Promise<IpcFrame> {
+    await this.discoverOwner(threadId);
+    const session = this.requireSession();
+    const version = this.store.getThread(threadId)?.revision;
+    const result = await this.request("thread/read", { threadId, includeTurns: true });
+    if (this.session !== session) throw new Error("desktop-app-server-unavailable");
+    const thread = record(result.thread);
+    // A snapshot read must not overwrite live notifications received while it was in flight.
+    if (thread && version === this.store.getThread(threadId)?.revision) {
+      this.ingestThread(session, thread, true);
+    }
+    return success();
+  }
+
+  async materialize({ cwd, model, effort }: Parameters<TaskCreatorPort["materialize"]>[0]) {
+    const session = this.requireSession();
+    const result = await this.request("thread/start", {
+      ...(cwd ? { cwd } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { config: { model_reasoning_effort: effort } } : {}),
+    });
+    const thread = record(result.thread);
+    if (!thread || typeof thread.id !== "string") throw new Error("desktop-thread-not-found");
+    this.ingestThread(session, thread, true);
+    return { threadId: thread.id };
+  }
+
+  async startTurn(threadId: string, text: string, options: TurnMessageOptions = {}): Promise<IpcFrame> {
+    await this.discoverOwner(threadId);
+    const settings = record(this.requireSession().threads.get(threadId)?.latestThreadSettings);
+    await this.request("turn/start", {
+      threadId,
+      input: turnInput(text, options),
+      ...(typeof settings?.model === "string" ? { model: settings.model } : {}),
+      ...(typeof settings?.effort === "string" ? { effort: settings.effort } : {}),
+    });
+    return success();
+  }
+
+  async steer(threadId: string, text: string, options: TurnMessageOptions = {}): Promise<IpcFrame> {
+    await this.discoverOwner(threadId);
+    await this.request("turn/steer", { threadId, expectedTurnId: this.activeTurn(threadId), input: turnInput(text, options) });
+    return success();
+  }
+
+  async interrupt(threadId: string, expectedTurnId?: string): Promise<IpcFrame> {
+    await this.discoverOwner(threadId);
+    const turnId = this.activeTurn(threadId);
+    if (expectedTurnId && expectedTurnId !== turnId) throw new Error("stale-turn-id");
+    await this.request("turn/interrupt", { threadId, turnId });
+    return success();
+  }
+
+  async updateThreadSettings(threadId: string, settings: { model: string; effort: string }): Promise<IpcFrame> {
+    await this.discoverOwner(threadId);
+    const session = this.requireSession();
+    const thread = session.threads.get(threadId)!;
+    thread.latestThreadSettings = { ...settings };
+    this.publish(session, threadId);
+    return success();
+  }
+
+  async respondToApproval(threadId: string, requestId: string, kind: ApprovalKind, decision: ApprovalDecision): Promise<IpcFrame> {
+    const session = this.requireSession();
+    const request = findRequest(session, requestId, threadId);
+    const params = record(request?.params);
+    if (!request || !params) throw new Error("approval-already-resolved");
+    const result = kind === "permission"
+      ? { permissions: decision === "accept" ? record(params.permissions) ?? {} : {}, scope: "turn" }
+      : { decision };
+    this.answer(session, request.id as RpcId, result);
+    return success();
+  }
+
+  async respondToUserInput(threadId: string, requestId: string, response: Json): Promise<IpcFrame> {
+    const session = this.requireSession();
+    const request = findRequest(session, requestId, threadId);
+    if (!request || request.method !== "item/tool/requestUserInput") throw new Error("approval-already-resolved");
+    this.answer(session, request.id as RpcId, response);
+    return success();
+  }
+
+  private accept(socket: WebSocket): void {
+    // Claim the only Desktop slot before resolving the executable.
+    if (this.session || this.accepting) { socket.close(1013, "Desktop already connected"); return; }
+    this.accepting = true;
+    let active: DesktopSession | null = null;
+    const queued: string[] = [];
+    socket.on("message", (payload, binary) => {
+      if (binary) { socket.close(1003, "JSON text required"); return; }
+      if (active) this.fromDesktop(active, payload.toString());
+      else if (queued.length < 16) queued.push(payload.toString());
+      else socket.close(1009, "Too many startup messages");
+    });
+    socket.once("close", () => { if (active) this.disconnect(active); });
+    socket.on("error", () => { if (active) this.disconnect(active); });
+    void this.resolveServer().then((executable) => {
+      if (socket.readyState !== socket.OPEN) return;
+      const child = this.spawnServer(executable);
+      const session: DesktopSession = {
+        socket, child, ready: false, pending: new Map(), frontendCalls: new Map(),
+        requests: new Map(), answered: new Set(), threads: new Map(),
+      };
+      active = this.session = session;
+      const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+      lines.on("line", (line) => this.fromServer(session, line));
+      child.stderr.resume();
+      child.stdin.on("error", () => this.disconnect(session));
+      child.once("error", () => this.disconnect(session));
+      child.once("exit", () => this.disconnect(session));
+      for (const raw of queued) this.fromDesktop(session, raw);
+    }).catch(() => socket.close(1011, "App Server failed to start")).finally(() => { this.accepting = false; });
+  }
+
+  private accepting = false;
+
+  private fromDesktop(session: DesktopSession, raw: string): void {
+    if (this.session !== session) return;
+    const msg = parse(raw);
+    if (!msg) { session.socket.close(1003, "Invalid JSON"); return; }
+    const id = rpcId(msg.id);
+    const method = typeof msg.method === "string" ? msg.method : null;
+    if (method && id != null) {
+      if (typeof id === "string" && id.startsWith(RESERVED_PREFIX)) { session.socket.close(1008); return; }
+      if (session.frontendCalls.size >= 256) { session.socket.close(1013); return; }
+      session.frontendCalls.set(id, method);
+    }
+    if (!method && id != null && !this.takeRequest(session, id)) {
+      // The phone may already have answered this request using the same server connection.
+      if (session.answered.has(id)) return;
+    }
+    this.write(session, raw);
+  }
+
+  private fromServer(session: DesktopSession, raw: string): void {
+    if (this.session !== session) return;
+    if (Buffer.byteLength(raw) > MAX_BYTES || session.socket.bufferedAmount > MAX_BYTES) {
+      this.disconnect(session);
+      return;
+    }
+    const msg = parse(raw);
+    if (!msg) return;
+    const id = rpcId(msg.id);
+    const method = typeof msg.method === "string" ? msg.method : null;
+    if (!method && typeof id === "string" && id.startsWith(RESERVED_PREFIX)) {
+      const pending = session.pending.get(id);
+      if (pending) {
+        clearTimeout(pending.timer);
+        session.pending.delete(id);
+        if (msg.error) pending.reject(new Error("desktop-app-server-request-failed"));
+        else pending.resolve(record(msg.result) ?? {});
+      }
+      return;
+    }
+    if (session.socket.readyState === session.socket.OPEN) session.socket.send(raw);
+    if (id != null && method) {
+      session.answered.delete(id);
+      if (APPROVALS.has(method)) {
+        const threadId = record(msg.params)?.threadId;
+        if (typeof threadId === "string" && session.threads.has(threadId)) {
+          session.requests.set(id, msg);
+          this.publish(session, threadId);
+        }
+      }
+      return;
+    }
+    if (id != null) {
+      const requestMethod = session.frontendCalls.get(id);
+      session.frontendCalls.delete(id);
+      if (requestMethod === "initialize" && msg.result && !msg.error && !session.ready) {
+        session.ready = true;
+        this.events.emit("connection");
+      }
+      if (requestMethod === "thread/start" || requestMethod === "thread/resume") {
+        const thread = record(record(msg.result)?.thread);
+        if (thread) this.ingestThread(session, thread);
+      }
+      return;
+    }
+    if (method) this.applyNotification(session, method, record(msg.params) ?? {});
+  }
+
+  private applyNotification(session: DesktopSession, method: string, params: Json): void {
+    if (method === "thread/started") {
+      const thread = record(params.thread);
+      if (thread) this.ingestThread(session, thread);
+      return;
+    }
+    const threadId = params.threadId;
+    if (typeof threadId !== "string") return;
+    if (method === "serverRequest/resolved") {
+      const id = rpcId(params.requestId);
+      if (id != null) this.takeRequest(session, id);
+      return;
+    }
+    if (method === "thread/closed") {
+      session.threads.delete(threadId);
+      for (const [id, request] of session.requests) {
+        if (record(request.params)?.threadId === threadId) session.requests.delete(id);
+      }
+      this.store.removeLiveThread(threadId);
+      return;
+    }
+    const thread = session.threads.get(threadId);
+    if (!thread) return;
+    if (method === "thread/status/changed") thread.threadRuntimeStatus = params.status;
+    else if (method === "thread/name/updated") thread.title = params.threadName ?? params.name;
+    else if (!applyTurnNotification(thread, method, params)) return;
+    this.publish(session, threadId);
+  }
+
+  private ingestThread(session: DesktopSession, raw: Json, replaceTurns = false): void {
+    if (this.session !== session || typeof raw.id !== "string") return;
+    const previous = session.threads.get(raw.id);
+    const turns = replaceTurns || array(raw.turns).length > 0 ? array(raw.turns) : array(previous?.turns);
+    session.threads.set(raw.id, {
+      ...previous, ...raw, title: raw.name ?? previous?.title ?? raw.preview,
+      threadRuntimeStatus: record(raw.status) ?? previous?.threadRuntimeStatus, turns,
+    });
+    this.publish(session, raw.id);
+  }
+
+  private publish(session: DesktopSession, threadId: string): void {
+    const thread = session.threads.get(threadId);
+    if (!thread) return;
+    const requests = [...session.requests.values()].filter((value) => record(value.params)?.threadId === threadId);
+    const state = { ...thread, requests };
+    const current = this.store.getThread(threadId);
+    if (current && isDeepStrictEqual(current.state, state)) return;
+    this.store.applyStreamChange(threadId, {
+      type: "snapshot",
+      revision: (current?.revision ?? 0) + 1,
+      conversationState: state,
+    });
+  }
+
+  private requireSession(): DesktopSession {
+    if (!this.session?.ready) throw new Error("desktop-app-server-unavailable");
+    return this.session;
+  }
+
+  private activeTurn(threadId: string): string {
+    const turn = array(this.requireSession().threads.get(threadId)?.turns).reverse()
+      .find((turn) => turn.status === "inProgress");
+    if (typeof turn?.id !== "string") throw new Error("turn-not-active");
+    return turn.id;
+  }
+
+  private request(method: string, params: Json): Promise<Json> {
+    const session = this.requireSession();
+    const id = RESERVED_PREFIX + randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        session.pending.delete(id);
+        reject(new Error("desktop-app-server-timeout"));
+      }, 10_000);
+      session.pending.set(id, { resolve, reject, timer });
+      if (!this.write(session, JSON.stringify({ id, method, params }))) {
+        clearTimeout(timer);
+        session.pending.delete(id);
+        reject(new Error("desktop-app-server-unavailable"));
+      }
+    });
+  }
+
+  private answer(session: DesktopSession, id: RpcId, result: Json): void {
+    if (!this.takeRequest(session, id)) throw new Error("approval-already-resolved");
+    if (!this.write(session, JSON.stringify({ id, result }))) {
+      throw new Error("desktop-app-server-unavailable");
+    }
+  }
+
+  private takeRequest(session: DesktopSession, id: RpcId): boolean {
+    const request = session.requests.get(id);
+    if (!request) return false;
+    session.requests.delete(id);
+    session.answered.add(id);
+    if (session.answered.size > 256) session.answered.delete(session.answered.values().next().value!);
+    this.publish(session, record(request.params)?.threadId as string);
+    return true;
+  }
+
+  private write(session: DesktopSession, raw: string): boolean {
+    if (this.session !== session || !session.child.stdin.writable ||
+      session.child.stdin.writableLength + Buffer.byteLength(raw) > MAX_BYTES) {
+      this.disconnect(session);
+      return false;
+    }
+    session.child.stdin.write(raw + "\n");
+    return true;
+  }
+
+  private disconnect(session: DesktopSession): void {
+    if (this.session !== session) return;
+    this.session = null;
+    session.socket.terminate();
+    session.child.kill();
+    for (const { reject, timer } of session.pending.values()) {
+      clearTimeout(timer);
+      reject(new Error("desktop-app-server-unavailable"));
+    }
+    for (const id of session.threads.keys()) this.store.removeLiveThread(id);
+    this.events.emit("connection");
+  }
+}
+
+function spawnLocalServer(executable: string): ChildProcessWithoutNullStreams {
+  return spawn(executable, ["app-server", "--listen", "stdio://"], { windowsHide: true });
+}
+
+function record(value: unknown): Json | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Json : null;
+}
+
+function parse(value: string): Json | null {
+  try { return record(JSON.parse(value)); } catch { return null; }
+}
+
+function rpcId(value: unknown): RpcId | null {
+  return typeof value === "string" || typeof value === "number" ? value : null;
+}
+
+function array(value: unknown): Json[] {
+  return Array.isArray(value) ? value.filter((value): value is Json => record(value) !== null) : [];
+}
+
+function findRequest(session: DesktopSession, id: string, threadId: string): Json | undefined {
+  return [...session.requests].find(([rpc, request]) =>
+    String(rpc) === id && record(request.params)?.threadId === threadId)?.[1];
+}
+
+function success(): IpcFrame {
+  return { type: "response", resultType: "success" };
+}
+
+function turnInput(text: string, options: TurnMessageOptions): Json[] {
+  const files = options.attachments ?? [];
+  const fileRefs = files.filter(({ kind }) => kind === "file")
+    .map(({ label, fsPath }) => "- " + label + ": " + fsPath);
+  const prompt = fileRefs.length ? [text, "Attached files:", ...fileRefs].filter(Boolean).join("\n") : text;
+  return [
+    ...(prompt ? [{ type: "text", text: prompt, text_elements: [] }] : []),
+    ...files.filter(({ kind }) => kind === "image").map(({ fsPath }) => ({ type: "localImage", path: fsPath })),
+  ];
+}
+
+function applyTurnNotification(thread: Json, method: string, params: Json): boolean {
+  const turns = array(thread.turns);
+  const eventTurn = record(params.turn);
+  if ((method === "turn/started" || method === "turn/completed") && eventTurn?.id) {
+    const index = turns.findIndex((turn) => turn.id === eventTurn.id);
+    if (index < 0) turns.push(eventTurn);
+    else turns[index] = {
+      ...turns[index], ...eventTurn,
+      items: array(eventTurn.items).length ? eventTurn.items : turns[index]?.items,
+    };
+    thread.turns = turns;
+    return true;
+  }
+  const turn = turns.find((entry) => entry.id === params.turnId);
+  if (!turn) return false;
+  if (method === "turn/diff/updated") { turn.diff = params.diff; return true; }
+  const items = array(turn.items);
+  const eventItem = record(params.item);
+  if ((method === "item/started" || method === "item/completed") && eventItem?.id) {
+    const index = items.findIndex((item) => item.id === eventItem.id);
+    if (index < 0) items.push(eventItem);
+    else items[index] = eventItem;
+    turn.items = items;
+    return true;
+  }
+  const item = items.find((entry) => entry.id === params.itemId);
+  if (!item || typeof params.delta !== "string") return false;
+  const field = method === "item/agentMessage/delta" || method === "item/plan/delta" ? "text"
+    : method === "item/commandExecution/outputDelta" ? "aggregatedOutput" : null;
+  if (!field) return false;
+  item[field] = (typeof item[field] === "string" ? item[field] : "") + params.delta;
+  return true;
+}
