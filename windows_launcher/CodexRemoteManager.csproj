@@ -10,7 +10,8 @@
     <RootNamespace>CodexRemoteManager</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.6.3</Version>
+    <Version>0.6.4</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);desktop_dispatcher/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="app.ico" CopyToOutputDirectory="PreserveNewest" />

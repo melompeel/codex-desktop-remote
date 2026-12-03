@@ -13,6 +13,8 @@ Thumbs.db
 # Windows launcher build and package output
 /windows_launcher/bin/
 /windows_launcher/obj/
+/windows_launcher/desktop_dispatcher/bin/
+/windows_launcher/desktop_dispatcher/obj/
 /windows_launcher/release/
 
 # Android and Gradle

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { rename, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
@@ -28,15 +29,22 @@ const MAX_BYTES = 64 * 1024 * 1024;
 const RESERVED_PREFIX = "codex-remote:";
 
 interface DesktopSession {
-  socket: WebSocket;
-  child: ChildProcessWithoutNullStreams;
+  transport: DesktopTransport;
   ready: boolean;
+  syncing?: boolean;
   sandboxSetup: "failed" | "complete" | null;
   pending: Map<RpcId, Pending>;
   frontendCalls: Map<RpcId, string>;
   requests: Map<RpcId, Json>;
   answered: Set<RpcId>;
   threads: Map<string, Json>;
+}
+
+interface DesktopTransport {
+  forward(raw: string): void;
+  write(raw: string): boolean;
+  close(): void;
+  answer?(raw: string): Promise<void>;
 }
 
 export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
@@ -53,7 +61,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     private readonly spawnServer = spawnLocalServer,
   ) {}
 
-  get writable() { return this.session?.ready === true; }
+  get writable() { return this.session?.ready === true && !this.session.syncing; }
   get sandboxSetup() { return this.session?.sandboxSetup ?? null; }
   get compatibility() {
     return {
@@ -75,9 +83,24 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
         }
       },
     }, (socket) => this.accept(socket));
+    this.app.get(this.route + "/native", {
+      websocket: true,
+      preValidation: async (request, reply) => {
+        if (request.headers.origin || request.socket.remoteAddress !== "127.0.0.1") {
+          await reply.code(403).send();
+        }
+      },
+    }, (socket) => this.acceptNative(socket));
     const address = await this.app.listen({ host: "127.0.0.1", port: 0 });
     this.desktopUrl = address.replace(/^http:/, "ws:") + this.route;
     return this.desktopUrl;
+  }
+
+  async publishNativeEndpoint(file: string): Promise<void> {
+    if (!this.desktopUrl) throw new Error("desktop-app-server-unavailable");
+    const temporary = file + "." + randomUUID();
+    await writeFile(temporary, this.desktopUrl + "/native", { flag: "wx" });
+    await rename(temporary, file);
   }
 
   onConnectionChange(callback: () => void): void {
@@ -188,7 +211,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     const result = kind === "permission"
       ? { permissions: decision === "accept" ? record(params.permissions) ?? {} : {}, scope: "turn" }
       : { decision };
-    this.answer(session, request.id as RpcId, result);
+    await this.answer(session, request.id as RpcId, result);
     return success();
   }
 
@@ -196,7 +219,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     const session = this.requireSession();
     const request = findRequest(session, requestId, threadId);
     if (!request || request.method !== "item/tool/requestUserInput") throw new Error("approval-already-resolved");
-    this.answer(session, request.id as RpcId, response);
+    await this.answer(session, request.id as RpcId, response);
     return success();
   }
 
@@ -217,10 +240,21 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     void this.resolveServer().then((executable) => {
       if (socket.readyState !== socket.OPEN) return;
       const child = this.spawnServer(executable);
-      const session: DesktopSession = {
-        socket, child, ready: false, sandboxSetup: null, pending: new Map(), frontendCalls: new Map(),
-        requests: new Map(), answered: new Set(), threads: new Map(),
-      };
+      const session = this.newSession({
+        forward: (raw) => {
+          if (socket.readyState !== socket.OPEN || socket.bufferedAmount > MAX_BYTES) {
+            socket.terminate();
+            return;
+          }
+          socket.send(raw);
+        },
+        write: (raw) => {
+          if (!child.stdin.writable || child.stdin.writableLength + Buffer.byteLength(raw) > MAX_BYTES) return false;
+          child.stdin.write(raw + "\n");
+          return true;
+        },
+        close: () => { socket.terminate(); child.kill(); },
+      });
       active = this.session = session;
       const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
       lines.on("line", (line) => this.fromServer(session, line));
@@ -234,27 +268,108 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
 
   private accepting = false;
 
-  private fromDesktop(session: DesktopSession, raw: string): void {
+  private newSession(transport: DesktopTransport): DesktopSession {
+    return {
+      transport, ready: false, sandboxSetup: null, pending: new Map(), frontendCalls: new Map(),
+      requests: new Map(), answered: new Set(), threads: new Map(),
+    };
+  }
+
+  private acceptNative(socket: WebSocket): void {
+    if (this.session || this.accepting) { socket.close(1013, "Desktop already connected"); return; }
+    const send = (raw: string) => {
+      if (socket.readyState !== socket.OPEN || socket.bufferedAmount > MAX_BYTES) return false;
+      socket.send(raw);
+      return true;
+    };
+    const session = this.newSession({
+      forward: () => {},
+      write: send,
+      close: () => socket.terminate(),
+      answer: async (raw) => { await this.call(session, { raw }, true); },
+    });
+    this.session = session;
+    let greeted = false;
+    const timeout = setTimeout(() => this.disconnect(session), 5_000);
+    let responsive = true;
+    socket.on("pong", () => { responsive = true; });
+    const heartbeat = setInterval(() => {
+      if (!responsive) { this.disconnect(session); return; }
+      responsive = false;
+      socket.ping();
+    }, 5_000);
+    socket.once("close", () => {
+      clearTimeout(timeout);
+      clearInterval(heartbeat);
+      this.disconnect(session);
+    });
+    socket.on("error", () => this.disconnect(session));
+    socket.on("message", (payload, binary) => {
+      const packet = binary ? null : parse(payload.toString());
+      if (!packet) { this.disconnect(session); return; }
+      if (!greeted && packet.kind === "hello") {
+        greeted = true;
+        clearTimeout(timeout);
+        if (packet.ready === true) void this.restoreNative(session, packet).catch(() => this.disconnect(session));
+        return;
+      }
+      if (!greeted) { this.disconnect(session); return; }
+      if (packet.kind === "ready" && !session.ready) {
+        void this.restoreNative(session, packet).catch(() => this.disconnect(session));
+      } else if (packet.kind === "desktop" && typeof packet.raw === "string") {
+        this.fromDesktop(session, packet.raw, true);
+      } else if (packet.kind === "server" && typeof packet.raw === "string") {
+        this.fromServer(session, packet.raw);
+      } else if (packet.kind === "answer" && typeof packet.receipt === "string") {
+        this.settle(session, packet.receipt, packet.accepted === true, {});
+      }
+    });
+  }
+
+  private async restoreNative(session: DesktopSession, state: Json): Promise<void> {
+    session.syncing = true;
+    session.ready = true;
+    if (state.sandboxSetup === "complete" || state.sandboxSetup === "failed") {
+      session.sandboxSetup = state.sandboxSetup;
+    }
+    const threads = Array.isArray(state.threads) ? state.threads : [];
+    for (const id of threads) {
+      if (typeof id === "string") session.threads.set(id, { id });
+    }
+    for (const approval of array(state.approvals)) this.fromServer(session, JSON.stringify(approval));
+    try {
+      const ids = [...session.threads.keys()];
+      // Re-read the current server state rather than replaying previously executed writes.
+      for (let offset = 0; offset < ids.length && this.session === session; offset += 8) {
+        await Promise.allSettled(ids.slice(offset, offset + 8).map((id) => this.loadHistory(id)));
+      }
+    } finally {
+      session.syncing = false;
+      if (this.session === session) this.events.emit("connection");
+    }
+  }
+
+  private fromDesktop(session: DesktopSession, raw: string, observed = false): void {
     if (this.session !== session) return;
     const msg = parse(raw);
-    if (!msg) { session.socket.close(1003, "Invalid JSON"); return; }
+    if (!msg) { if (!observed) this.disconnect(session); return; }
     const id = rpcId(msg.id);
     const method = typeof msg.method === "string" ? msg.method : null;
-    if (method && id != null) {
-      if (typeof id === "string" && id.startsWith(RESERVED_PREFIX)) { session.socket.close(1008); return; }
-      if (session.frontendCalls.size >= 256) { session.socket.close(1013); return; }
+    if (method && id != null && (!observed || method !== "initialize")) {
+      if (typeof id === "string" && id.startsWith(RESERVED_PREFIX)) { this.disconnect(session); return; }
+      if (session.frontendCalls.size >= 256) { this.disconnect(session); return; }
       session.frontendCalls.set(id, method);
     }
     if (!method && id != null && !this.takeRequest(session, id)) {
       // The phone may already have answered this request using the same server connection.
       if (session.answered.has(id)) return;
     }
-    this.write(session, raw);
+    if (!observed) this.write(session, raw);
   }
 
   private fromServer(session: DesktopSession, raw: string): void {
     if (this.session !== session) return;
-    if (Buffer.byteLength(raw) > MAX_BYTES || session.socket.bufferedAmount > MAX_BYTES) {
+    if (Buffer.byteLength(raw) > MAX_BYTES) {
       this.disconnect(session);
       return;
     }
@@ -263,16 +378,10 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     const id = rpcId(msg.id);
     const method = typeof msg.method === "string" ? msg.method : null;
     if (!method && typeof id === "string" && id.startsWith(RESERVED_PREFIX)) {
-      const pending = session.pending.get(id);
-      if (pending) {
-        clearTimeout(pending.timer);
-        session.pending.delete(id);
-        if (msg.error) pending.reject(new Error("desktop-app-server-request-failed"));
-        else pending.resolve(record(msg.result) ?? {});
-      }
+      this.settle(session, id, !msg.error, record(msg.result) ?? {});
       return;
     }
-    if (session.socket.readyState === session.socket.OPEN) session.socket.send(raw);
+    session.transport.forward(raw);
     if (id != null && method) {
       session.answered.delete(id);
       if (APPROVALS.has(method)) {
@@ -372,7 +481,10 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   }
 
   private request(method: string, params: Json): Promise<Json> {
-    const session = this.requireSession();
+    return this.call(this.requireSession(), { method, params });
+  }
+
+  private call(session: DesktopSession, payload: Json, receipt = false): Promise<Json> {
     const id = RESERVED_PREFIX + randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -380,7 +492,8 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
         reject(new Error("desktop-app-server-timeout"));
       }, 10_000);
       session.pending.set(id, { resolve, reject, timer });
-      if (!this.write(session, JSON.stringify({ id, method, params }))) {
+      const packet = receipt ? { ...payload, receipt: id } : { ...payload, id };
+      if (!this.write(session, JSON.stringify(packet))) {
         clearTimeout(timer);
         session.pending.delete(id);
         reject(new Error("desktop-app-server-unavailable"));
@@ -388,7 +501,21 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     });
   }
 
-  private answer(session: DesktopSession, id: RpcId, result: Json): void {
+  private settle(session: DesktopSession, id: string, accepted: boolean, value: Json): void {
+    const pending = session.pending.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    session.pending.delete(id);
+    if (accepted) pending.resolve(value);
+    else pending.reject(new Error("desktop-app-server-request-failed"));
+  }
+
+  private async answer(session: DesktopSession, id: RpcId, result: Json): Promise<void> {
+    if (session.transport.answer) {
+      await session.transport.answer(JSON.stringify({ id, result }));
+      this.takeRequest(session, id);
+      return;
+    }
     if (!this.takeRequest(session, id)) throw new Error("approval-already-resolved");
     if (!this.write(session, JSON.stringify({ id, result }))) {
       throw new Error("desktop-app-server-unavailable");
@@ -406,20 +533,17 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   }
 
   private write(session: DesktopSession, raw: string): boolean {
-    if (this.session !== session || !session.child.stdin.writable ||
-      session.child.stdin.writableLength + Buffer.byteLength(raw) > MAX_BYTES) {
+    if (this.session !== session || !session.transport.write(raw)) {
       this.disconnect(session);
       return false;
     }
-    session.child.stdin.write(raw + "\n");
     return true;
   }
 
   private disconnect(session: DesktopSession): void {
     if (this.session !== session) return;
     this.session = null;
-    session.socket.terminate();
-    session.child.kill();
+    session.transport.close();
     for (const { reject, timer } of session.pending.values()) {
       clearTimeout(timer);
       reject(new Error("desktop-app-server-unavailable"));

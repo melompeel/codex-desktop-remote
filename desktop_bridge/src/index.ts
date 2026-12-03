@@ -147,6 +147,11 @@ try {
   console.error("Could not start the loopback App Server listener.");
 }
 await app.listen({ host, port });
+if (process.env.BRIDGE_DESKTOP_ENDPOINT_FILE) {
+  await shared.publishNativeEndpoint(process.env.BRIDGE_DESKTOP_ENDPOINT_FILE).catch(() => {
+    console.error("Could not publish the local Codex Desktop endpoint.");
+  });
+}
 console.log(`Codex Desktop Android Remote Bridge listening on ${host}:${port}`);
 console.log(`Codex Desktop ${desktopVersion ?? "connected"}`);
 console.log(`Pairing code (10 minutes): ${pairing.currentCode}`);

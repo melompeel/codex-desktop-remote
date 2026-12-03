@@ -56,6 +56,10 @@ public sealed class BridgeManager : IDisposable
         info.Environment["BRIDGE_BUILD_ID"] = _buildId;
         info.Environment["BRIDGE_DATA_DIR"] = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "OneSCodexRemote");
+        Directory.CreateDirectory(Path.GetDirectoryName(OrdinaryDesktop.EndpointFile)!);
+        info.Environment["BRIDGE_DESKTOP_ENDPOINT_FILE"] = OrdinaryDesktop.EndpointFile;
+        if (info.Environment.TryGetValue("CODEX_CLI_PATH", out var cli) && OrdinaryDesktop.IsOwned(cli))
+            info.Environment.Remove("CODEX_CLI_PATH");
 
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log(e.Data); };
@@ -102,6 +106,14 @@ public sealed class BridgeManager : IDisposable
             "shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App") { UseShellExecute = true });
     }
 
+    internal async Task EnableOrdinaryDesktopAsync(int port, CancellationToken cancellationToken = default)
+    {
+        var bridgeRoot = FindBridgeRoot();
+        await StartAsync(port, cancellationToken);
+        await OrdinaryDesktop.EnableAsync(FindNodeExecutable(),
+            Path.Combine(bridgeRoot, "dist", "runtime", "native-desktop-relay.js"), cancellationToken);
+    }
+
     public async Task<LocalBridgeStatus> OpenRemoteDesktopAsync(
         int port, bool allowBridgeStart = true, CancellationToken cancellationToken = default)
     {
@@ -112,13 +124,14 @@ public sealed class BridgeManager : IDisposable
             return status;
         }
         if (IsCodexDesktopRunning())
-            throw new InvalidOperationException("请先完全退出已打开的 ChatGPT/Codex Desktop，再使用远控入口启动。");
+            throw new InvalidOperationException("请等任务结束后完全退出 Codex Desktop，再重新打开。");
 
         if (status is null && !allowBridgeStart)
             throw new InvalidOperationException("Bridge 尚未运行，请先在托盘管理器中启动 Bridge。");
         if (allowBridgeStart)
             await StartAsync(port, cancellationToken);
-        await _client.OpenSharedDesktopAsync(port, cancellationToken);
+        if (OrdinaryDesktop.IsEnabled) OpenCodexDesktop();
+        else await _client.OpenSharedDesktopAsync(port, cancellationToken);
         var deadline = DateTimeOffset.UtcNow.AddSeconds(25);
         while (DateTimeOffset.UtcNow < deadline)
         {

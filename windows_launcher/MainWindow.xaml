@@ -152,7 +152,8 @@
                     <Button x:Name="StartButton" Content="启动 Bridge" Style="{StaticResource PrimaryButton}" Click="Start_Click" Margin="0,0,8,0" />
                     <Button x:Name="StopButton" Content="停止" Click="Stop_Click" Margin="0,0,8,0" />
                     <Button x:Name="RestartButton" Content="重新启动" Click="Restart_Click" Margin="0,0,8,0" />
-                    <Button Content="打开 Codex Desktop" Click="OpenCodex_Click" />
+                    <Button Content="打开 Codex Desktop" Click="OpenCodex_Click" Margin="0,0,8,0" />
+                    <Button x:Name="OrdinaryDesktopButton" Content="接入原图标" Click="OrdinaryDesktop_Click" />
                 </StackPanel>
 
                 <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6" Padding="18" Margin="0,16,0,0">

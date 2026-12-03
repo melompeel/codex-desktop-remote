@@ -59,6 +59,7 @@ public partial class MainWindow : Window
         DeviceItems.ItemsSource = _devices;
 
         _manager = new BridgeManager(_client, VersionLabel);
+        UpdateOrdinaryDesktopButton();
         _manager.LogReceived += AppendLog;
         AppendLog($"Windows 管理器 {VersionLabel}");
         _pollTimer.Tick += async (_, _) => await RefreshAndRecoverAsync();
@@ -365,6 +366,38 @@ public partial class MainWindow : Window
     }
 
     private async void OpenCodex_Click(object sender, RoutedEventArgs e) => await OpenRemoteDesktopAsync();
+
+    private void UpdateOrdinaryDesktopButton() =>
+        OrdinaryDesktopButton.Content = OrdinaryDesktop.IsEnabled ? "取消原图标接入" : "接入原图标";
+
+    private async void OrdinaryDesktop_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        try
+        {
+            SetBusy(true);
+            OrdinaryDesktopButton.IsEnabled = false;
+            if (OrdinaryDesktop.IsEnabled)
+            {
+                OrdinaryDesktop.Disable();
+                AppendLog("已取消原图标接入，下次打开 Codex 时生效。");
+            }
+            else
+            {
+                await _manager.EnableOrdinaryDesktopAsync(CurrentPort);
+                _restartWhenMissing = true;
+                AppendLog("原图标接入已启用。请等任务结束后完全退出 Codex，再用原图标打开。");
+            }
+        }
+        catch (Exception error) { MessageBox.Show(this, error.Message, "Codex Remote"); }
+        finally
+        {
+            UpdateOrdinaryDesktopButton();
+            OrdinaryDesktopButton.IsEnabled = true;
+            SetBusy(false);
+            await RefreshStatusAsync();
+        }
+    }
 
     private async Task OpenRemoteDesktopAsync()
     {

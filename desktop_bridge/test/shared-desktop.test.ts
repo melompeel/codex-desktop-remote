@@ -1,5 +1,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, rm, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +20,7 @@ lines.on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") send({ id, result: {} });
   if (method === "thread/resume") send({ id, result: { thread } });
+  if (method === "thread/read") send({ id, result: { thread } });
   if (method === "windowsSandbox/setupStart") {
     send({ id, result: { started: true } });
     send({ method: "windowsSandbox/setupCompleted", params: {
@@ -117,4 +123,45 @@ describe("Shared Desktop App Server", () => {
       expect(once(unknown, "open")).rejects.toThrow("404"),
     ]);
   });
+
+  it("reattaches to the same Desktop-owned server after a Bridge restart", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-remote-native-"));
+    const endpoint = join(directory, "endpoint");
+    const script = fileURLToPath(new URL("../src/runtime/native-desktop-relay.ts", import.meta.url));
+    const relay = spawn(process.execPath, ["--import", "tsx", script, process.execPath, endpoint, "-e", fakeServer]);
+    const closed = once(relay, "close");
+    const received: Array<Record<string, unknown>> = [];
+    createInterface({ input: relay.stdout }).on("line", (raw) => received.push(JSON.parse(raw)));
+    const send = (packet: Record<string, unknown>) => relay.stdin.write(JSON.stringify(packet) + "\n");
+    try {
+      send({ id: 1, method: "initialize", params: {} });
+      send({ id: 2, method: "thread/resume", params: { threadId: "thread-1" } });
+      await vi.waitFor(() => expect(received).toContainEqual(expect.objectContaining({ id: 2 })), 5_000);
+
+      const first = await setup();
+      await first.shared.publishNativeEndpoint(endpoint);
+      await vi.waitFor(() => expect(first.shared.writable).toBe(true), 5_000);
+      await first.shared.startTurn("thread-1", "From phone");
+      await vi.waitFor(() => expect(first.store.listApprovals()).toHaveLength(1));
+      await first.shared.close();
+      expect(relay.exitCode).toBeNull();
+
+      const second = await setup();
+      await second.shared.publishNativeEndpoint(endpoint);
+      await vi.waitFor(() => expect(second.shared.writable).toBe(true), 5_000);
+      expect(second.store.listApprovals()).toHaveLength(1);
+      await second.shared.respondToApproval("thread-1", "33", "command", "decline");
+      send({ id: 33, result: { decision: "accept" } });
+      await second.shared.interrupt("thread-1", "turn-1");
+      await vi.waitFor(() => expect(received).toContainEqual(expect.objectContaining({ method: "turn/completed" })));
+      expect(received.filter(({ method }) => method === "test/decision")).toEqual([
+        { method: "test/decision", params: { decision: "decline" } },
+      ]);
+    } finally {
+      relay.stdin.end();
+      await closed;
+      await rm(endpoint, { force: true });
+      await rmdir(directory);
+    }
+  }, 20_000);
 });

@@ -33,6 +33,14 @@ if (Test-Path $output) { Remove-Item $output -Recurse -Force }
     -o $output
 if ($LASTEXITCODE -ne 0) { throw "Windows manager publish failed." }
 
+& dotnet publish (Join-Path $PSScriptRoot "desktop_dispatcher\CodexRemoteDesktop.csproj") `
+    -c Release -r win-x64 --self-contained true `
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:DebugType=None -p:DebugSymbols=false `
+    --source "https://api.nuget.org/v3/index.json" `
+    -o (Join-Path $output "desktop-dispatcher")
+if ($LASTEXITCODE -ne 0) { throw "Codex Desktop dispatcher publish failed." }
+
 $runtimeDirectory = Join-Path $output "runtime"
 $packagedBridge = Join-Path $output "bridge"
 New-Item $runtimeDirectory -ItemType Directory -Force | Out-Null
