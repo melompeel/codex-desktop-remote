@@ -29,6 +29,7 @@ export class AppServerCatalog implements TaskCatalogPort {
   private readonly pending = new Map<string, Pending>();
   private starting: Promise<void> | null = null;
   private processStartedAt = 0;
+  private readonly historyReads = new Map<string, Promise<Record<string, unknown> | null>>();
   private modelCache: {
     expiresAt: number;
     models: Array<Record<string, unknown>>;
@@ -69,6 +70,14 @@ export class AppServerCatalog implements TaskCatalogPort {
   }
 
   async readThread(threadId: string): Promise<Record<string, unknown> | null> {
+    const pending = this.historyReads.get(threadId);
+    if (pending) return pending;
+    const read = this.readHistory(threadId).finally(() => this.historyReads.delete(threadId));
+    this.historyReads.set(threadId, read);
+    return read;
+  }
+
+  private async readHistory(threadId: string): Promise<Record<string, unknown> | null> {
     const result = await this.readRequest("thread/read", {
       threadId,
       includeTurns: true,

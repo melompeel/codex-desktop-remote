@@ -86,6 +86,7 @@ class RemoteRepository private constructor(context: Context) {
                     connectionRouteMode = saved.routeMode,
                     serverAddresses = store.serverAddresses(),
                     tasks = cachedTasks,
+                    recentThreadIds = rememberRecentThreads(cachedTasks, emptySet()),
                 )
             }
             if (api == null) {
@@ -953,6 +954,7 @@ class RemoteRepository private constructor(context: Context) {
             connectionRouteMode = saved.routeMode,
             serverAddresses = store.serverAddresses(),
             tasks = cachedTasks,
+            recentThreadIds = rememberRecentThreads(cachedTasks, emptySet()),
         )
         configure(saved)
         openStream()
@@ -1029,7 +1031,14 @@ class RemoteRepository private constructor(context: Context) {
             )
         }
         if (api !== bridge) return
-        val completedReviewThreadIds = pendingReviewStore.observe(payload.tasks)
+        val previous = mutableState.value
+        val tasks = retainRecentTasksDuringSync(
+            payload.tasks,
+            previous.tasks,
+            previous.recentThreadIds,
+            health.ipc == "connected",
+        )
+        val completedReviewThreadIds = pendingReviewStore.observe(tasks)
         val requestedSelection = mutableState.value.selectedThreadId
         val latestDetailResult = requestedSelection?.let { selected ->
             runCatching { bridge.taskDetail(selected) }
@@ -1048,15 +1057,16 @@ class RemoteRepository private constructor(context: Context) {
             val resolved = resolveSelectedTaskRefresh(
                 selectedThreadId = current.selectedThreadId,
                 currentDetail = current.taskDetail,
-                tasks = payload.tasks,
+                tasks = tasks,
                 requestedThreadId = requestedSelection,
                 fetchedDetail = latestDetail,
             )
             val visibleMediaIds = resolved.detail?.items?.mapNotNull { it.media?.mediaId }?.toSet().orEmpty()
-            detailToCache = resolved.detail
+            detailToCache = resolved.detail?.takeIf { it != current.taskDetail }
             current.copy(
                 configured = true,
-                tasks = payload.tasks,
+                tasks = tasks,
+                recentThreadIds = rememberRecentThreads(tasks, current.recentThreadIds),
                 taskDetail = resolved.detail,
                 approvals = payload.approvals,
                 completedReviewThreadIds = completedReviewThreadIds,
@@ -1091,7 +1101,7 @@ class RemoteRepository private constructor(context: Context) {
             )
         }
         activeCacheKey()?.let { key ->
-            runCatching { snapshotCache.saveTasks(key, payload.tasks) }
+            if (tasks != previous.tasks) runCatching { snapshotCache.saveTasks(key, tasks) }
             detailToCache?.let { detail ->
                 runCatching { snapshotCache.saveDetail(key, detail) }
             }

@@ -12,6 +12,27 @@ import {
 } from "../src/domain/presentation.js";
 
 describe("task presentation", () => {
+  it("does not render old tool output when loading the recent page, but keeps it pageable", () => {
+    let oldOutputReads = 0;
+    const first = {
+      id: "old",
+      items: [{ id: "old-tool", type: "commandExecution", get aggregatedOutput() {
+        oldOutputReads++;
+        return "old command output";
+      } }],
+    };
+    const turns = [first, ...Array.from({ length: 60 }, (_, index) => ({
+      id: `turn-${index}`,
+      items: [{ id: `reply-${index}`, type: "agentMessage", text: `Reply ${index}` }],
+    }))];
+    const thread = { threadId: "long", revision: 1, state: { turns } };
+    const recent = presentThread(thread, { limit: 50 });
+    expect(oldOutputReads).toBe(0);
+    expect(recent.items[0]?.text).toBe("Reply 10");
+    const older = presentThread(thread, { limit: 50, cursor: recent.historyCursor! });
+    expect(older.items[0]?.text).toContain("old command output");
+  });
+
   it("uses the git repository root when a quick conversation has no cwd", () => {
     expect(presentThreadMetadata({
       gitInfo: { repositoryRoot: "C:\\workspace\\demo" },

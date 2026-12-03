@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -227,11 +228,6 @@ private fun RemoteHome(
     }
     var diffThreadId by remember { mutableStateOf<String?>(null) }
     var selectedProjectKey by rememberSaveable { mutableStateOf(OPEN_TASKS_KEY) }
-    val visibleProjectKey = if (selectedProjectKey == OPEN_TASKS_KEY && state.connected && !state.ipcConnected) {
-        ProjectGroup.ALL_KEY
-    } else {
-        selectedProjectKey
-    }
     val groups = remember(state.tasks) { groupTasksByProject(state.tasks) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -239,10 +235,11 @@ private fun RemoteHome(
     val updater = remember { AppUpdater(context.applicationContext) }
     val imeVisible = WindowInsets.isImeVisible
     val selected = state.tasks.firstOrNull { it.threadId == state.selectedThreadId }
+    var showConversationSearch by remember(selected?.threadId, detailOpen, tab) { mutableStateOf(false) }
     val selectedSyncing = selected?.threadId?.let { it in state.syncingThreadIds } == true
     val canWrite = selected?.ownerAvailable == true && state.writeSupported &&
         state.connected && state.ipcConnected
-    val selectedProjectName = when (visibleProjectKey) {
+    val selectedProjectName = when (selectedProjectKey) {
         ProjectGroup.ALL_KEY -> "所有任务"
         OPEN_TASKS_KEY -> "最近任务"
         else -> groups.firstOrNull { it.key == selectedProjectKey }?.name ?: "所有任务"
@@ -310,7 +307,8 @@ private fun RemoteHome(
         drawerContent = {
             ProjectDrawerContent(
                 groups = groups,
-                selectedKey = visibleProjectKey,
+                recentThreadIds = state.recentThreadIds,
+                selectedKey = selectedProjectKey,
                 activeServerUrl = state.serverUrl,
                 onSelect = { key ->
                     selectedProjectKey = key
@@ -385,6 +383,10 @@ private fun RemoteHome(
                     },
                     actions = {
                         if (tab == 0 && detailOpen && selected != null) {
+                            IconButton(
+                                onClick = { showConversationSearch = true },
+                                enabled = state.taskDetail?.threadId == selected.threadId,
+                            ) { Icon(Icons.Default.Search, "搜索会话") }
                             if (state.capabilities.diff) {
                                 IconButton(onClick = {
                                     diffThreadId = selected.threadId
@@ -430,8 +432,10 @@ private fun RemoteHome(
                         state = state,
                         repository = repository,
                         groups = groups,
-                        selectedProjectKey = visibleProjectKey,
+                        selectedProjectKey = selectedProjectKey,
                         detailOpen = detailOpen,
+                        showConversationSearch = showConversationSearch,
+                        onCloseConversationSearch = { showConversationSearch = false },
                         onOpenDetail = { detailOpen = true },
                         onOpenSettings = { settingsThreadId = it },
                     )
@@ -903,6 +907,8 @@ private fun TasksPane(
     groups: List<ProjectGroup>,
     selectedProjectKey: String,
     detailOpen: Boolean,
+    showConversationSearch: Boolean,
+    onCloseConversationSearch: () -> Unit,
     onOpenDetail: () -> Unit,
     onOpenSettings: (String) -> Unit,
 ) {
@@ -914,6 +920,7 @@ private fun TasksPane(
         Box(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             ProjectTaskList(
                 groups = groups,
+                recentThreadIds = state.recentThreadIds,
                 selectedKey = selectedProjectKey,
                 selectedThreadId = state.selectedThreadId,
                 connected = state.connected,
@@ -937,6 +944,8 @@ private fun TasksPane(
 
     TaskConversationPane(
         task = selected,
+        showSearch = showConversationSearch,
+        onCloseSearch = onCloseConversationSearch,
         detail = state.taskDetail?.takeIf { it.threadId == selected.threadId },
         canWrite = canWrite,
         ipcConnected = state.ipcConnected,

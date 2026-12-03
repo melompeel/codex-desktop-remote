@@ -172,6 +172,13 @@ internal fun refreshFailurePresentation(
             isError = true,
         )
     }
+    if (error is IOException && error !is BridgeHttpException && (state.connectionEstablished || state.connected)) {
+        return RefreshFailurePresentation(
+            message = "连接暂时中断，正在重试",
+            shouldRetry = true,
+            isError = false,
+        )
+    }
     return RefreshFailurePresentation(
         message = authenticatedBridgeErrorMessage(error),
         shouldRetry = false,

@@ -330,6 +330,7 @@ data class RemoteState(
     val connectionRouteMode: ConnectionRouteMode = ConnectionRouteMode.SYSTEM,
     val serverAddresses: List<SavedServerAddress> = emptyList(),
     val tasks: List<TaskDto> = emptyList(),
+    val recentThreadIds: Set<String> = emptySet(),
     val taskDetail: TaskDetailDto? = null,
     val approvals: List<ApprovalDto> = emptyList(),
     val completedReviewThreadIds: Set<String> = emptySet(),

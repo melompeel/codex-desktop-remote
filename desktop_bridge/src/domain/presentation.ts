@@ -98,33 +98,11 @@ export function presentThread(
   thread: ThreadStream,
   options: TimelinePageOptions = {},
 ): TaskDetail {
-  const turns = orderedTurns(thread.state);
-  const items: TimelineItem[] = [];
-  for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
-    const turn = asRecord(turns[turnIndex]);
-    if (!turn) continue;
-    const turnId = readString(turn.id) || readString(turn.turnId) || `turn-${turnIndex}`;
-    const turnStatus = readStatus(turn.status);
-    const turnDurationMs = readTurnDurationMs(turn);
-    const rawItems = Array.isArray(turn.items) ? turn.items : [];
-    for (let itemIndex = 0; itemIndex < rawItems.length; itemIndex += 1) {
-      const item = asRecord(rawItems[itemIndex]);
-      if (!item) continue;
-      const sourceItemId = readString(item.id) || `${turnId}-${itemIndex}`;
-      items.push(...presentItems(
-        thread.threadId,
-        item,
-        turnId,
-        itemIndex,
-        turnStatus,
-      ).map((presented) => ({
-        ...presented,
-        sourceItemId,
-        ...(turnDurationMs !== undefined ? { turnDurationMs } : {}),
-      })));
-    }
+  const limit = options.limit ?? MAX_ITEMS;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ITEMS) {
+    throw new Error("invalid-history-limit");
   }
-  const page = pageTimelineItems(items, options);
+  const page = pageTimelineItems(collectTimelineWindow(thread, limit, options.cursor), limit);
   return {
     threadId: thread.threadId,
     title: readString(thread.state.title) || readString(thread.state.name) || "Untitled task",
@@ -137,21 +115,65 @@ export function presentThread(
   };
 }
 
+function collectTimelineWindow(thread: ThreadStream, limit: number, cursor?: string): TimelineItem[] {
+  const turns = orderedTurns(thread.state);
+  const boundary = cursor ? decodeTimelineCursor(cursor) : null;
+  let beforeBoundary = !boundary;
+  let foundUser = false;
+  const newestFirst: TimelineItem[] = [];
+
+  for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex -= 1) {
+    const turn = asRecord(turns[turnIndex]);
+    if (!turn) continue;
+    const turnId = readString(turn.id) || readString(turn.turnId) || `turn-${turnIndex}`;
+    if (!beforeBoundary && turnId !== boundary?.[0]) continue;
+    const turnStatus = readStatus(turn.status);
+    const turnDurationMs = readTurnDurationMs(turn);
+    const rawItems = Array.isArray(turn.items) ? turn.items : [];
+    for (let itemIndex = rawItems.length - 1; itemIndex >= 0; itemIndex -= 1) {
+      const item = asRecord(rawItems[itemIndex]);
+      if (!item) continue;
+      const full = newestFirst.length > limit;
+      const isUser = /^(usermessage|user|steeringusermessage)$/.test(
+        readString(item.type).toLowerCase().replace(/[-_]/g, ""),
+      );
+      if (beforeBoundary && full && !isUser) continue;
+      const sourceItemId = readString(item.id) || `${turnId}-${itemIndex}`;
+      if (!beforeBoundary && boundary &&
+        boundary[1] !== sourceItemId && !boundary[1].startsWith(sourceItemId + ":")) continue;
+      const rows = presentItems(thread.threadId, item, turnId, itemIndex, turnStatus);
+      if (!beforeBoundary) {
+        const index = rows.findIndex((row) => row.id === boundary?.[1]);
+        if (index < 0) continue;
+        rows.splice(index);
+        beforeBoundary = true;
+      }
+      for (let rowIndex = rows.length - 1; rowIndex >= 0; rowIndex -= 1) {
+        const row = rows[rowIndex]!;
+        foundUser ||= row.kind === "user" || row.kind === "userImage";
+        newestFirst.push({
+          ...row,
+          sourceItemId,
+          ...(turnDurationMs !== undefined ? { turnDurationMs } : {}),
+        });
+      }
+      // Keep one extra row for the next-page cursor and the latest complete user message.
+      if (newestFirst.length > limit && foundUser) return newestFirst.reverse();
+    }
+  }
+  if (!beforeBoundary) throw new Error("history-cursor-expired");
+  return newestFirst.reverse();
+}
+
 function pageTimelineItems(
   items: TimelineItem[],
-  options: TimelinePageOptions,
+  limit: number,
 ): {
   items: TimelineItem[];
   hasMoreHistory: boolean;
   historyCursor?: string;
 } {
-  const limit = options.limit ?? MAX_ITEMS;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ITEMS) {
-    throw new Error("invalid-history-limit");
-  }
-  const end = options.cursor
-    ? findTimelineCursor(items, options.cursor)
-    : items.length;
+  const end = items.length;
   if (end === 0) return { items: [], hasMoreHistory: false };
 
   const initialStart = Math.max(0, end - limit);
@@ -208,7 +230,7 @@ function encodeTimelineCursor(item: TimelineItem): string {
   return Buffer.from(JSON.stringify([item.turnId, item.id]), "utf8").toString("base64url");
 }
 
-function findTimelineCursor(items: TimelineItem[], cursor: string): number {
+function decodeTimelineCursor(cursor: string): [string, string] {
   let key: unknown;
   try {
     key = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
@@ -221,9 +243,7 @@ function findTimelineCursor(items: TimelineItem[], cursor: string): number {
     typeof key[0] !== "string" ||
     typeof key[1] !== "string"
   ) throw new Error("invalid-history-cursor");
-  const index = items.findIndex((item) => item.turnId === key[0] && item.id === key[1]);
-  if (index < 0) throw new Error("history-cursor-expired");
-  return index;
+  return [key[0], key[1]];
 }
 
 function readTurnDurationMs(turn: Record<string, unknown>): number | undefined {
@@ -555,6 +575,7 @@ export function sanitizeTerminalText(value: string): string {
 }
 
 function stripTerminalControls(value: string): string {
+  if (!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(value)) return value;
   let output = "";
   let index = 0;
   while (index < value.length) {

@@ -320,7 +320,7 @@ export class BridgeController {
   async listTaskPage(query: TaskListQuery = {}): Promise<TaskPage> {
     const approvals = this.store.listApprovals();
     const searchTerm = query.searchTerm?.trim().toLocaleLowerCase() ?? "";
-    const live = (await Promise.all((query.archived ? [] : this.store.listThreads())
+    const live = (await Promise.all((query.archived ? [] : [...this.store.readThreads()])
       .map(async (thread) => {
         const metadata = await existingWorkspaceMetadata(thread.state);
         const updatedAt = taskUpdatedAt(thread.state);
@@ -441,7 +441,7 @@ export class BridgeController {
   }
 
   async activateTask(threadId: string): Promise<TaskActivationResult> {
-    if (this.store.getThread(threadId)) {
+    if (this.store.readThread(threadId)) {
       return { ownerAvailable: true, alreadyOpen: true };
     }
     if (
@@ -466,7 +466,7 @@ export class BridgeController {
   }
 
   async restoreFollowing(): Promise<void> {
-    await Promise.allSettled(this.store.listThreads().map(async ({ threadId }) => {
+    await Promise.allSettled([...this.store.readThreads()].map(async ({ threadId }) => {
       try {
         await this.control.loadHistory(threadId);
       } catch (error) {
@@ -479,7 +479,7 @@ export class BridgeController {
     threadId: string,
     page: TimelinePageOptions = {},
   ): Promise<TaskDetail> {
-    const live = this.store.getThread(threadId);
+    const live = this.store.readThread(threadId);
     if (live) return await sanitizeTaskDetail(presentThread(live, page));
     const history = await this.catalog?.readThread?.(threadId);
     if (!history) throw new Error("task-detail-not-found");
@@ -487,7 +487,7 @@ export class BridgeController {
   }
 
   async getTaskMedia(threadId: string, mediaId: string): Promise<ThreadMediaFile> {
-    const live = this.store.getThread(threadId);
+    const live = this.store.readThread(threadId);
     if (live) {
       const media = resolveThreadMedia(live, mediaId);
       if (!media) throw new Error("task-media-not-found");
@@ -501,7 +501,7 @@ export class BridgeController {
   }
 
   async getTaskResource(threadId: string, resourceId: string): Promise<ThreadResourceFile> {
-    const live = this.store.getThread(threadId);
+    const live = this.store.readThread(threadId);
     if (live) {
       const resource = resolveThreadResource(live, resourceId);
       if (!resource) throw new Error("task-resource-not-found");
@@ -518,7 +518,7 @@ export class BridgeController {
   }
 
   async getTaskDiff(threadId: string): Promise<TaskDiff> {
-    const live = this.store.getThread(threadId);
+    const live = this.store.readThread(threadId);
     if (live) return presentThreadDiff(live);
     const history = await this.catalog?.readThread?.(threadId);
     if (!history) throw new Error("task-diff-not-found");
@@ -539,7 +539,7 @@ export class BridgeController {
     const trimmed = text.trim();
     const attachments = options.attachments ?? [];
     if (!trimmed && attachments.length === 0) throw new Error("message-empty");
-    const thread = this.store.getThread(threadId);
+    const thread = this.store.readThread(threadId);
     const isActive = thread ? threadStatus(thread) === "active" : false;
     const metadata = thread ? presentThreadMetadata(thread.state) : {};
     const requested = options.delivery ?? "auto";
@@ -625,7 +625,7 @@ export class BridgeController {
     if (!this.control.updateThreadSettings) {
       throw new Error("thread-settings-control-unavailable");
     }
-    if (!this.store.getThread(threadId)) throw new Error("task-owner-unavailable");
+    if (!this.store.readThread(threadId)) throw new Error("task-owner-unavailable");
     const models = await this.listModels();
     assertSupportedSettings(models, settings);
     await this.control.updateThreadSettings(threadId, settings);
@@ -642,7 +642,7 @@ export class BridgeController {
   }
 
   async interrupt(threadId: string, expectedTurnId?: string): Promise<void> {
-    const thread = this.store.getThread(threadId);
+    const thread = this.store.readThread(threadId);
     if (thread && expectedTurnId) {
       const activeTurnId = presentThreadMetadata(thread.state).activeTurnId;
       if (!activeTurnId || activeTurnId !== expectedTurnId) {
@@ -750,7 +750,7 @@ export class BridgeController {
   }
 
   private autoFollow(threadId: string): void {
-    if (this.store.getThread(threadId)) return;
+    if (this.store.readThread(threadId)) return;
     this.followInBackground(threadId);
   }
 

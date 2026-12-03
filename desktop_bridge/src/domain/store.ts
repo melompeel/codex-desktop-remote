@@ -94,10 +94,29 @@ export class BridgeStore {
       for (const patch of change.patches) applyPatch(state, patch);
       thread = { threadId, revision: change.revision, state };
     }
-    this.threads.set(threadId, thread);
-    this.syncApprovals(threadId, thread.state);
-    this.appendEvent("task.updated", { revision: thread.revision }, threadId);
+    this.commitThread(thread);
     return structuredClone(thread);
+  }
+
+  // App Server transfers an immutable snapshot. Retain the unchanged history
+  // when a notification replaces only the current turn or its metadata.
+  publishAppServerSnapshot(threadId: string, state: Record<string, unknown>): void {
+    this.commitThread({ threadId, revision: (this.threads.get(threadId)?.revision ?? 0) + 1, state });
+  }
+
+  private commitThread(thread: ThreadStream): void {
+    this.threads.set(thread.threadId, thread);
+    this.syncApprovals(thread.threadId, thread.state);
+    this.appendEvent("task.updated", { revision: thread.revision }, thread.threadId);
+  }
+
+  // Read-only projections can borrow the stored snapshot without copying its turns.
+  readThread(threadId: string): Readonly<ThreadStream> | undefined {
+    return this.threads.get(threadId);
+  }
+
+  readThreads(): Iterable<Readonly<ThreadStream>> {
+    return this.threads.values();
   }
 
   getThread(threadId: string): ThreadStream | null {

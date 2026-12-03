@@ -38,6 +38,7 @@ interface DesktopSession {
   requests: Map<RpcId, Json>;
   answered: Set<RpcId>;
   threads: Map<string, Json>;
+  historyReads: Map<string, Promise<IpcFrame>>;
 }
 
 interface DesktopTransport {
@@ -144,12 +145,20 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   async loadHistory(threadId: string): Promise<IpcFrame> {
     await this.discoverOwner(threadId);
     const session = this.requireSession();
-    const version = this.store.getThread(threadId)?.revision;
+    const pending = session.historyReads.get(threadId);
+    if (pending) return pending;
+    const read = this.readHistory(session, threadId).finally(() => session.historyReads.delete(threadId));
+    session.historyReads.set(threadId, read);
+    return read;
+  }
+
+  private async readHistory(session: DesktopSession, threadId: string): Promise<IpcFrame> {
+    const version = this.store.readThread(threadId)?.revision;
     const result = await this.request("thread/read", { threadId, includeTurns: true });
     if (this.session !== session) throw new Error("desktop-app-server-unavailable");
     const thread = record(result.thread);
     // A snapshot read must not overwrite live notifications received while it was in flight.
-    if (thread && version === this.store.getThread(threadId)?.revision) {
+    if (thread && session.threads.has(threadId) && version === this.store.readThread(threadId)?.revision) {
       this.ingestThread(session, thread, true);
     }
     return success();
@@ -198,7 +207,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     await this.discoverOwner(threadId);
     const session = this.requireSession();
     const thread = session.threads.get(threadId)!;
-    thread.latestThreadSettings = { ...settings };
+    session.threads.set(threadId, { ...thread, latestThreadSettings: { ...settings } });
     this.publish(session, threadId);
     return success();
   }
@@ -271,7 +280,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   private newSession(transport: DesktopTransport): DesktopSession {
     return {
       transport, ready: false, sandboxSetup: null, pending: new Map(), frontendCalls: new Map(),
-      requests: new Map(), answered: new Set(), threads: new Map(),
+      requests: new Map(), answered: new Set(), threads: new Map(), historyReads: new Map(),
     };
   }
 
@@ -435,11 +444,13 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
       this.store.removeLiveThread(threadId);
       return;
     }
-    const thread = session.threads.get(threadId);
-    if (!thread) return;
+    const previous = session.threads.get(threadId);
+    if (!previous) return;
+    const thread = { ...previous };
     if (method === "thread/status/changed") thread.threadRuntimeStatus = params.status;
     else if (method === "thread/name/updated") thread.title = params.threadName ?? params.name;
     else if (!applyTurnNotification(thread, method, params)) return;
+    session.threads.set(threadId, thread);
     this.publish(session, threadId);
   }
 
@@ -459,13 +470,9 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     if (!thread) return;
     const requests = [...session.requests.values()].filter((value) => record(value.params)?.threadId === threadId);
     const state = { ...thread, requests };
-    const current = this.store.getThread(threadId);
+    const current = this.store.readThread(threadId);
     if (current && isDeepStrictEqual(current.state, state)) return;
-    this.store.applyStreamChange(threadId, {
-      type: "snapshot",
-      revision: (current?.revision ?? 0) + 1,
-      conversationState: state,
-    });
+    this.store.publishAppServerSnapshot(threadId, state);
   }
 
   private requireSession(): DesktopSession {
@@ -606,8 +613,11 @@ function applyTurnNotification(thread: Json, method: string, params: Json): bool
     thread.turns = turns;
     return true;
   }
-  const turn = turns.find((entry) => entry.id === params.turnId);
-  if (!turn) return false;
+  const turnIndex = turns.findIndex((entry) => entry.id === params.turnId);
+  if (turnIndex < 0) return false;
+  const turn = { ...turns[turnIndex] };
+  turns[turnIndex] = turn;
+  thread.turns = turns;
   if (method === "turn/diff/updated") { turn.diff = params.diff; return true; }
   const items = array(turn.items);
   const eventItem = record(params.item);
@@ -618,11 +628,13 @@ function applyTurnNotification(thread: Json, method: string, params: Json): bool
     turn.items = items;
     return true;
   }
-  const item = items.find((entry) => entry.id === params.itemId);
+  const itemIndex = items.findIndex((entry) => entry.id === params.itemId);
+  const item = items[itemIndex];
   if (!item || typeof params.delta !== "string") return false;
   const field = method === "item/agentMessage/delta" || method === "item/plan/delta" ? "text"
     : method === "item/commandExecution/outputDelta" ? "aggregatedOutput" : null;
   if (!field) return false;
-  item[field] = (typeof item[field] === "string" ? item[field] : "") + params.delta;
+  items[itemIndex] = { ...item, [field]: (typeof item[field] === "string" ? item[field] : "") + params.delta };
+  turn.items = items;
   return true;
 }

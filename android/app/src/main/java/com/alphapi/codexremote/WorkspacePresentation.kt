@@ -85,6 +85,24 @@ internal fun groupTasksByProject(tasks: List<TaskDto>): List<ProjectGroup> {
     )
 }
 
+internal fun rememberRecentThreads(tasks: List<TaskDto>, previous: Set<String>): Set<String> =
+    (tasks.filter { it.ownerAvailable }.map { it.threadId } + previous)
+        .distinct().take(100).toSet()
+
+internal fun retainRecentTasksDuringSync(
+    tasks: List<TaskDto>,
+    previous: List<TaskDto>,
+    recentThreadIds: Set<String>,
+    ipcConnected: Boolean,
+): List<TaskDto> {
+    if (ipcConnected && tasks.any { it.ownerAvailable }) return tasks
+    val fetchedIds = tasks.mapTo(mutableSetOf()) { it.threadId }
+    val cached = previous.filter {
+        it.threadId !in fetchedIds && (it.ownerAvailable || it.threadId in recentThreadIds)
+    }.map { it.copy(ownerAvailable = false) }
+    return tasks + cached
+}
+
 internal fun normalizeProjectKey(cwd: String): String = cwd
     .trim()
     .replace('\\', '/')

@@ -6,6 +6,21 @@ import org.junit.Test
 
 class WorkspacePresentationTest {
     @Test
+    fun keepsRecentTasksVisibleWhileDesktopOwnersAreReloaded() {
+        val running = task("live", "C:/Work/Demo", ownerAvailable = true)
+        val history = task("history", "C:/Work/Demo")
+        val recent = rememberRecentThreads(listOf(running, history), emptySet())
+        val duringSync = retainRecentTasksDuringSync(listOf(history), listOf(running, history), recent, false)
+
+        assertEquals(setOf("live"), recent)
+        assertEquals(listOf(history, running.copy(ownerAvailable = false)), duringSync)
+        assertEquals(
+            listOf(running),
+            retainRecentTasksDuringSync(listOf(running), duringSync, recent, true),
+        )
+    }
+
+    @Test
     fun groupsTasksByNormalizedWindowsWorkingDirectory() {
         val groups = groupTasksByProject(
             listOf(

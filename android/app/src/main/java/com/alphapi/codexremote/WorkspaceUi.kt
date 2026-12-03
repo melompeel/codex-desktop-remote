@@ -76,9 +76,10 @@ internal fun ProjectDrawerContent(
     useSystemRoute: Boolean = true,
     onUseSystemRouteChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    recentThreadIds: Set<String> = emptySet(),
 ) {
     val allTasks = groups.sumOf { it.tasks.size }
-    val openTasks = groups.sumOf { group -> group.tasks.count { it.ownerAvailable } }
+    val openTasks = groups.sumOf { group -> group.tasks.count { it.ownerAvailable || it.threadId in recentThreadIds } }
     ModalDrawerSheet(modifier.widthIn(max = 320.dp)) {
         Text(
             "Codex Remote",
@@ -170,10 +171,15 @@ private fun DrawerLabel(label: String, count: Int) {
     }
 }
 
-internal fun filteredProjectGroups(groups: List<ProjectGroup>, selectedKey: String): List<ProjectGroup> = when (selectedKey) {
+internal fun filteredProjectGroups(
+    groups: List<ProjectGroup>,
+    selectedKey: String,
+    recentThreadIds: Set<String> = emptySet(),
+): List<ProjectGroup> = when (selectedKey) {
     ProjectGroup.ALL_KEY -> groups
     OPEN_TASKS_KEY -> groups.mapNotNull { group ->
-        group.tasks.filter { it.ownerAvailable }.takeIf(List<TaskDto>::isNotEmpty)?.let { group.copy(tasks = it) }
+        group.tasks.filter { it.ownerAvailable || it.threadId in recentThreadIds }
+            .takeIf(List<TaskDto>::isNotEmpty)?.let { group.copy(tasks = it) }
     }
     else -> groups.filter { it.key == selectedKey }
 }
@@ -191,8 +197,11 @@ internal fun ProjectTaskList(
     onTaskClick: (TaskDto) -> Unit,
     onOpenOnDesktop: (TaskDto) -> Unit = {},
     onResyncTask: (TaskDto) -> Unit = {},
+    recentThreadIds: Set<String> = emptySet(),
 ) {
-    val visibleGroups = remember(groups, selectedKey) { filteredProjectGroups(groups, selectedKey) }
+    val visibleGroups = remember(groups, selectedKey, recentThreadIds) {
+        filteredProjectGroups(groups, selectedKey, recentThreadIds)
+    }
     if (visibleGroups.isEmpty()) {
         val presentation = emptyTaskListPresentation(connected, loading, connectionError)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
