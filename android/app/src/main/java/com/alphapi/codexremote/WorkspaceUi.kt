@@ -207,12 +207,24 @@ internal fun ProjectTaskList(
     onOpenOnDesktop: (TaskDto) -> Unit = {},
     onResyncTask: (TaskDto) -> Unit = {},
     recentThreadIds: Set<String> = emptySet(),
+    searchQuery: String = "",
 ) {
-    val visibleGroups = remember(groups, selectedKey, recentThreadIds) {
+    val currentGroups = remember(groups, selectedKey, recentThreadIds) {
         filteredProjectGroups(groups, selectedKey, recentThreadIds)
     }
+    val keyword = searchQuery.trim()
+    val visibleGroups = remember(currentGroups, keyword) {
+        if (keyword.isEmpty()) currentGroups else currentGroups.mapNotNull { group ->
+            val matches = group.tasks.filter { it.title.contains(keyword, ignoreCase = true) }
+            if (matches.isEmpty()) null else group.copy(tasks = matches)
+        }
+    }
     if (visibleGroups.isEmpty()) {
-        val presentation = emptyTaskListPresentation(connected, loading, connectionError)
+        val presentation = if (currentGroups.isNotEmpty()) {
+            EmptyTaskListPresentation(showLoading = false, message = "没有匹配的会话", isError = false)
+        } else {
+            emptyTaskListPresentation(connected, loading, connectionError)
+        }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (presentation.showLoading) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {

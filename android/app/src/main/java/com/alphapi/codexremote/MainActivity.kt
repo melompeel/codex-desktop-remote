@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.Delete
@@ -235,7 +236,12 @@ private fun RemoteHome(
     val updater = remember { AppUpdater(context.applicationContext) }
     val imeVisible = WindowInsets.isImeVisible
     val selected = state.tasks.firstOrNull { it.threadId == state.selectedThreadId }
-    var showConversationSearch by remember(selected?.threadId, detailOpen, tab) { mutableStateOf(false) }
+    var showTaskSearch by rememberSaveable(state.activeConnectionId, selectedProjectKey) { mutableStateOf(false) }
+    var taskSearchQuery by rememberSaveable(state.activeConnectionId, selectedProjectKey) { mutableStateOf("") }
+    val closeTaskSearch = {
+        showTaskSearch = false
+        taskSearchQuery = ""
+    }
     val selectedSyncing = selected?.threadId?.let { it in state.syncingThreadIds } == true
     val canWrite = selected?.ownerAvailable == true && state.writeSupported &&
         state.connected && state.ipcConnected
@@ -301,6 +307,7 @@ private fun RemoteHome(
         onCloseDetail = { detailOpen = false },
         onSelectTasks = { tab = 0 },
     )
+    BackHandler(enabled = tab == 0 && !detailOpen && showTaskSearch, onBack = closeTaskSearch)
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -384,10 +391,6 @@ private fun RemoteHome(
                     },
                     actions = {
                         if (tab == 0 && detailOpen && selected != null) {
-                            IconButton(
-                                onClick = { showConversationSearch = true },
-                                enabled = state.taskDetail?.threadId == selected.threadId,
-                            ) { Icon(Icons.Default.Search, "搜索会话") }
                             if (state.capabilities.diff) {
                                 IconButton(onClick = {
                                     diffThreadId = selected.threadId
@@ -398,6 +401,12 @@ private fun RemoteHome(
                                 Icon(Icons.Default.CloudUpload, "请求提交并推送")
                             }
                         } else if (tab == 0) {
+                            IconButton(onClick = {
+                                if (showTaskSearch) closeTaskSearch() else showTaskSearch = true
+                            }) {
+                                if (showTaskSearch) Icon(Icons.Default.Close, "关闭搜索")
+                                else Icon(Icons.Default.Search, "搜索会话")
+                            }
                             IconButton(onClick = {
                                 repository.clearTaskCreationError()
                                 showNewTask = true
@@ -429,14 +438,22 @@ private fun RemoteHome(
             Column(Modifier.padding(padding)) {
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 if (tab == 0) {
+                    if (!detailOpen && showTaskSearch) {
+                        OutlinedTextField(
+                            value = taskSearchQuery,
+                            onValueChange = { taskSearchQuery = it },
+                            label = { Text("搜索当前列表") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
                     TasksPane(
                         state = state,
                         repository = repository,
                         groups = groups,
                         selectedProjectKey = selectedProjectKey,
                         detailOpen = detailOpen,
-                        showConversationSearch = showConversationSearch,
-                        onCloseConversationSearch = { showConversationSearch = false },
+                        taskSearchQuery = taskSearchQuery,
                         onOpenDetail = { detailOpen = true },
                         onOpenSettings = { settingsThreadId = it },
                     )
@@ -908,8 +925,7 @@ private fun TasksPane(
     groups: List<ProjectGroup>,
     selectedProjectKey: String,
     detailOpen: Boolean,
-    showConversationSearch: Boolean,
-    onCloseConversationSearch: () -> Unit,
+    taskSearchQuery: String,
     onOpenDetail: () -> Unit,
     onOpenSettings: (String) -> Unit,
 ) {
@@ -923,6 +939,7 @@ private fun TasksPane(
                 groups = groups,
                 recentThreadIds = state.recentThreadIds,
                 selectedKey = selectedProjectKey,
+                searchQuery = taskSearchQuery,
                 selectedThreadId = state.selectedThreadId,
                 connected = state.connected,
                 loading = state.taskListLoading,
@@ -945,8 +962,6 @@ private fun TasksPane(
 
     TaskConversationPane(
         task = selected,
-        showSearch = showConversationSearch,
-        onCloseSearch = onCloseConversationSearch,
         detail = state.taskDetail?.takeIf { it.threadId == selected.threadId },
         canWrite = canWrite,
         ipcConnected = state.ipcConnected,

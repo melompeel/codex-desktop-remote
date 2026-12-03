@@ -153,8 +153,6 @@ internal fun TaskConversationPane(
     onLoadTaskMedia: (String) -> Unit = {},
     onLoadOlderHistory: () -> Unit = {},
     onLoadAllHistory: () -> Unit = {},
-    showSearch: Boolean = false,
-    onCloseSearch: () -> Unit = {},
 ) {
     var showWorkspaceFiles by rememberSaveable { mutableStateOf(false) }
     val imagePicker = rememberLauncherForActivityResult(
@@ -197,8 +195,6 @@ internal fun TaskConversationPane(
                     historyLoadFailed,
                     onLoadOlderHistory,
                     onLoadAllHistory,
-                    showSearch,
-                    onCloseSearch,
                 )
             }
         }
@@ -315,8 +311,6 @@ private fun ConversationTimeline(
     historyLoadFailed: Boolean,
     onLoadOlderHistory: () -> Unit,
     onLoadAllHistory: () -> Unit,
-    showSearch: Boolean,
-    onCloseSearch: () -> Unit,
 ) {
     val context = LocalContext.current
     val blocks = remember(detail.items) { presentConversation(detail.items) }
@@ -355,21 +349,6 @@ private fun ConversationTimeline(
     val showLoadAll = detail.hasMoreHistory && automaticallyLoadedPages >= AUTOMATIC_HISTORY_PAGE_LIMIT &&
         !loadingOlderHistory && !showHistoryRetry
     val showHistoryProgress = detail.hasMoreHistory && loadingOlderHistory
-    val headerCount = if (showHistoryRetry || showLoadAll || showHistoryProgress) 1 else 0
-    if (showSearch) {
-        ConversationSearchDialog(
-            blocks = blocks,
-            hasMoreHistory = detail.hasMoreHistory,
-            loadingOlderHistory = loadingOlderHistory,
-            onLoadOlderHistory = onLoadOlderHistory,
-            onClose = onCloseSearch,
-            onSelect = { index ->
-                positionedInitially = true
-                onCloseSearch()
-                coroutineScope.launch { listState.scrollToItem(index + headerCount) }
-            },
-        )
-    }
     val showJumpToLatest by remember {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
@@ -378,7 +357,6 @@ private fun ConversationTimeline(
         }
     }
     LaunchedEffect(detail.threadId, detail.revision, detail.items.size) {
-        if (showSearch) return@LaunchedEffect
         val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
         val nearLatest = lastVisible >= total - 4
@@ -510,18 +488,14 @@ private fun ConversationTimeline(
                 val startsTurn = index == 0 || previousTurnId != turnId
                 Spacer(Modifier.height(if (startsTurn) 18.dp else 8.dp))
                 when (block) {
-                    is ConversationBlock.Item -> Box(
-                        Modifier.testTag("conversationItem:${block.item.id}"),
-                    ) {
-                        ConversationEntry(
-                            block.item,
-                            markwon,
-                            taskMediaById[block.item.media?.mediaId],
-                            block.item.media?.mediaId in loadingTaskMediaIds,
-                            block.item.media?.mediaId in failedTaskMediaIds,
-                            onLoadTaskMedia,
-                        )
-                    }
+                    is ConversationBlock.Item -> ConversationEntry(
+                        block.item,
+                        markwon,
+                        taskMediaById[block.item.media?.mediaId],
+                        block.item.media?.mediaId in loadingTaskMediaIds,
+                        block.item.media?.mediaId in failedTaskMediaIds,
+                        onLoadTaskMedia,
+                    )
                     is ConversationBlock.Process -> ProcessDisclosure(
                         block,
                         markwon,
@@ -554,68 +528,6 @@ private fun ConversationTimeline(
             }
         }
     }
-}
-
-@Composable
-private fun ConversationSearchDialog(
-    blocks: List<ConversationBlock>,
-    hasMoreHistory: Boolean,
-    loadingOlderHistory: Boolean,
-    onLoadOlderHistory: () -> Unit,
-    onClose: () -> Unit,
-    onSelect: (Int) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val keyword = query.trim()
-    val matches = remember(blocks, keyword) {
-        if (keyword.isEmpty()) emptyList() else blocks.mapIndexedNotNull { index, block ->
-            val text = when (block) {
-                is ConversationBlock.Item -> block.item.text
-                is ConversationBlock.QuestionReply -> block.entries.joinToString("\n") { "${it.question}\n${it.answer}" }
-                is ConversationBlock.Process -> return@mapIndexedNotNull null
-            }
-            val match = text.indexOf(keyword, ignoreCase = true)
-            if (match < 0) null else {
-                val start = (match - 32).coerceAtLeast(0)
-                val end = (match + keyword.length + 96).coerceAtMost(text.length)
-                index to text.substring(start, end).replace('\n', ' ')
-            }
-        }.asReversed()
-    }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("搜索会话") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text("搜索已加载的消息") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (keyword.isNotEmpty()) {
-                    if (matches.isEmpty()) Text("已加载的消息中没有匹配项")
-                    else LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                        items(matches, key = { it.first }) { (index, excerpt) ->
-                            Text(
-                                excerpt,
-                                modifier = Modifier.fillMaxWidth().clickable { onSelect(index) }.padding(vertical = 10.dp),
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                if (hasMoreHistory) {
-                    TextButton(onClick = onLoadOlderHistory, enabled = !loadingOlderHistory) {
-                        Text(if (loadingOlderHistory) "正在加载更早记录" else "加载更早记录")
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } },
-    )
 }
 
 @Composable

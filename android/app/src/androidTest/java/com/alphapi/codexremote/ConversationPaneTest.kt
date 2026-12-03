@@ -39,47 +39,6 @@ class ConversationPaneTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun searchingLoadedConversationJumpsToTheSelectedMessage() {
-        var searching by mutableStateOf(true)
-        val detail = TaskDetailDto("history", "History", "idle", 1, items = (1..80).map { index ->
-            TimelineItemDto("item-$index", "turn-$index", "assistant", "搜索标记 $index")
-        })
-        compose.setContent {
-            MaterialTheme {
-                TaskConversationPane(
-                    task = TaskDto("history", "History", "idle", 1, 0, true),
-                    detail = detail,
-                    canWrite = false,
-                    draft = "",
-                    deliveryMode = DeliveryMode.START,
-                    queued = emptyList(),
-                    queueReady = false,
-                    attachments = emptyList(),
-                    models = emptyList(),
-                    capabilities = RemoteCapabilitiesDto(),
-                    sending = false,
-                    stopping = false,
-                    onDraftChange = {},
-                    onDeliveryChange = {},
-                    onSend = {},
-                    onStop = {},
-                    onCancelQueued = {},
-                    onOpenSettings = {},
-                    onAttachmentsSelected = {},
-                    onRemoveAttachment = {},
-                    showSearch = searching,
-                    onCloseSearch = { searching = false },
-                )
-            }
-        }
-
-        compose.onNodeWithText("搜索已加载的消息").performTextInput("标记 17")
-        compose.onNodeWithText("搜索标记 17").performClick()
-        compose.onAllNodesWithText("搜索会话").assertCountEquals(0)
-        compose.onNodeWithTag("conversationItem:item-17").assertIsDisplayed()
-    }
-
-    @Test
     fun showsDesktopActivationProgressForASelectedHistoricalTask() {
         compose.setContent {
             MaterialTheme {

@@ -3,6 +3,7 @@ package com.alphapi.codexremote
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -32,6 +33,43 @@ import org.junit.Assert.assertTrue
 class WorkspaceUiTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun filtersCurrentProjectByTitleAndOpensTheResult() {
+        val match = TaskDto("match", "Codex 设计", "idle", 0, 0)
+        val otherTitle = TaskDto("other-title", "部署记录", "idle", 0, 0)
+        val otherProject = TaskDto("other-project", "Codex 测试", "idle", 0, 0)
+        val groups = listOf(
+            ProjectGroup("current", "当前项目", null, listOf(match, otherTitle)),
+            ProjectGroup("other", "其他项目", null, listOf(otherProject)),
+        )
+        val query = mutableStateOf("")
+        var selected: TaskDto? = null
+        compose.setContent {
+            MaterialTheme {
+                ProjectTaskList(
+                    groups = groups,
+                    selectedKey = "current",
+                    selectedThreadId = selected?.threadId,
+                    searchQuery = query.value,
+                    onTaskClick = { selected = it },
+                )
+            }
+        }
+
+        compose.onNodeWithText(otherTitle.title).assertIsDisplayed()
+        compose.runOnIdle { query.value = " codex " }
+        compose.onAllNodesWithText(otherTitle.title).assertCountEquals(0)
+        compose.onAllNodesWithText(otherProject.title).assertCountEquals(0)
+        compose.onNodeWithText(match.title).assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(match, selected)
+            query.value = "不存在"
+        }
+        compose.onNodeWithText("没有匹配的会话").assertIsDisplayed()
+        compose.runOnIdle { query.value = "" }
+        compose.onNodeWithText(otherTitle.title).assertIsDisplayed()
+    }
 
     @Test
     fun selectsAndSubmitsAUserInputOption() {
