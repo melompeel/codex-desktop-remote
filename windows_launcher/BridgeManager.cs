@@ -49,6 +49,8 @@ public sealed class BridgeManager : IDisposable
         if (IsPortListening(port))
         {
             var recovered = await TryRecoverUnresponsiveBridgeAsync(port, cancellationToken);
+            if (!recovered && await _client.GetStatusAsync(port, cancellationToken) is { } responsive)
+                return responsive;
             if (!recovered)
                 throw new InvalidOperationException($"端口 {port} 已被其他程序占用，未执行强制关闭。");
         }
@@ -205,13 +207,24 @@ public sealed class BridgeManager : IDisposable
         info.ArgumentList.Add("-NonInteractive");
         info.ArgumentList.Add("-Command");
         info.ArgumentList.Add(command);
-        using var lookup = Process.Start(info);
-        if (lookup is null) return false;
-        var output = await lookup.StandardOutput.ReadToEndAsync(cancellationToken);
-        await lookup.WaitForExitAsync(cancellationToken);
-        if (!int.TryParse(output.Trim(), out var pid)) return false;
+        async Task<int?> FindOwnerAsync()
+        {
+            using var lookup = Process.Start(info);
+            if (lookup is null) return null;
+            var output = await lookup.StandardOutput.ReadToEndAsync(cancellationToken);
+            await lookup.WaitForExitAsync(cancellationToken);
+            return int.TryParse(output.Trim(), out var owner) ? owner : null;
+        }
 
-        Process.GetProcessById(pid).Kill(true);
+        if (await FindOwnerAsync() is not int pid) return false;
+        using var process = Process.GetProcessById(pid);
+        // Pin the process identity while checking for a slow response or port takeover.
+        _ = process.Handle;
+        if (await _client.GetStatusAsync(port, cancellationToken) is not null ||
+            await FindOwnerAsync() != pid || process.HasExited) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        // A detached Desktop started by the Bridge can still be its descendant.
+        process.Kill();
         Log($"已恢复无响应的 Bridge（旧进程 {pid}）。");
         for (var i = 0; i < 40 && IsPortListening(port); i++)
             await Task.Delay(250, cancellationToken);

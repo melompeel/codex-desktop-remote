@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, rmdir } from "node:fs/promises";
+import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -122,6 +123,98 @@ describe("Shared Desktop App Server", () => {
       expect(once(browser, "open")).rejects.toThrow("403"),
       expect(once(unknown, "open")).rejects.toThrow("404"),
     ]);
+  });
+
+  it("keeps the Desktop CLI alive when the Bridge rejects a handshake and then recovers", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-remote-reject-"));
+    const endpoint = join(directory, "endpoint");
+    const rejected = createServer((_, res) => res.writeHead(503).end());
+    rejected.listen(0, "127.0.0.1");
+    await once(rejected, "listening");
+    const address = rejected.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    await writeFile(endpoint, `ws://127.0.0.1:${address.port}/desktop/${"a".repeat(43)}/native`);
+    const script = fileURLToPath(new URL("../src/runtime/native-desktop-relay.ts", import.meta.url));
+    const relay = spawn(process.execPath, ["--import", "tsx", script, process.execPath, endpoint, "-e", fakeServer]);
+    const closed = once(relay, "close");
+    let diagnostic = "";
+    relay.stderr.on("data", chunk => diagnostic += chunk);
+    const received: Array<{id?: number}> = [];
+    createInterface({ input: relay.stdout }).on("line", line => received.push(JSON.parse(line)));
+    try {
+      relay.stdin.write(JSON.stringify({ id: 1, method: "initialize" }) + "\n");
+      await once(rejected, "request");
+      const { shared } = await setup();
+      await shared.publishNativeEndpoint(endpoint);
+      await vi.waitFor(() => expect(shared.writable || relay.exitCode !== null).toBe(true), 6_000);
+      expect(relay.exitCode, diagnostic).toBeNull();
+      relay.stdin.write(JSON.stringify({ id: 2, method: "thread/resume" }) + "\n");
+      await vi.waitFor(() => expect(received.some(r => r.id === 2)).toBe(true));
+    } finally {
+      rejected.close();
+      relay.stdin.end();
+      await closed;
+      await rm(endpoint, { force: true });
+      await rmdir(directory);
+    }
+  }, 12_000);
+
+  it("restores native threads without replaying full rollouts or blocking readiness", async () => {
+    const { shared, url } = await setup();
+    const relay = new WebSocket(url + "/native");
+    sockets.push(relay);
+    const reads: boolean[] = [];
+    relay.on("message", data => {
+      const request = JSON.parse(data.toString());
+      if (request.method === "thread/read") reads.push(request.params.includeTurns);
+      // Simulate a very large thread whose history cannot be returned.
+    });
+    await once(relay, "open");
+    relay.send(JSON.stringify({ kind: "hello", ready: true, threads: ["large", "other"] }));
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    expect(reads).not.toContain(true);
+    expect(shared.writable).toBe(true);
+    await expect(shared.discoverOwner("other")).resolves.toBe("shared-app-server");
+  });
+
+  it("pages a native rollout on demand and preserves live items during an older read", async () => {
+    const { shared, store, url } = await setup();
+    const bridge = new BridgeController(shared, store);
+    const relay = new WebSocket(url + "/native");
+    sockets.push(relay);
+    const reads: unknown[] = [];
+    const item = (id: string) => ({ id, type: "agentMessage", text: id });
+    const send = (packet: object) => relay.send(JSON.stringify({ kind: "server", raw: JSON.stringify(packet) }));
+    relay.on("message", data => {
+      const { id, method, params } = JSON.parse(data.toString());
+      if (method === "thread/read") {
+        reads.push(params.includeTurns);
+        send({ id, result: { thread: { id: "large", status: { type: "active" } } } });
+      } else if (method === "thread/turns/list") {
+        send({ id, result: { data: [{ id: "t", status: "inProgress" }] } });
+      } else if (method === "thread/items/list") {
+        reads.push(params.cursor ?? "first");
+        if (params.cursor) send({ method: "item/completed", params: {
+          threadId: "large", turnId: "t", item: item("live"),
+        } });
+        send({ id, result: { data: [{ turnId: "t", item: item(params.cursor ? "earlier" : "latest") }],
+          nextCursor: params.cursor ? null : "older" } });
+      }
+    });
+    await once(relay, "open");
+    relay.send(JSON.stringify({ kind: "hello", ready: true, threads: ["large"] }));
+    await vi.waitFor(() => expect(store.readThread("large")?.state.turns).toHaveLength(1));
+    await Promise.all([bridge.follow("large"), bridge.follow("large")]);
+    const latest = await bridge.getTaskDetail("large");
+    expect(latest.activeTurnId).toBe("t");
+    expect(latest.items.map(row => row.text)).toEqual(["latest"]);
+    expect(latest.hasMoreHistory).toBe(true);
+    expect(reads).toEqual([false, "first"]);
+    const older = await bridge.getTaskDetail("large", { cursor: latest.historyCursor! });
+    expect(older.items.map(row => row.text)).toEqual(["earlier"]);
+    expect(older.hasMoreHistory).toBe(false);
+    expect((await bridge.getTaskDetail("large")).items.map(row => row.text)).toEqual(["earlier", "latest", "live"]);
+    expect(reads).toEqual([false, "first", "older"]);
   });
 
   it("reattaches to the same Desktop-owned server after a Bridge restart", async () => {

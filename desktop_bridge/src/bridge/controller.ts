@@ -56,6 +56,7 @@ export interface CodexControlPort {
   };
   discoverOwner(threadId: string): Promise<string>;
   loadHistory(threadId: string): Promise<IpcFrame>;
+  prepareHistoryPage?(threadId: string, page: TimelinePageOptions): Promise<boolean>;
   startTurn(
     threadId: string,
     text: string,
@@ -500,8 +501,9 @@ export class BridgeController {
     threadId: string,
     page: TimelinePageOptions = {},
   ): Promise<TaskDetail> {
+    const hasEarlier = await this.control.prepareHistoryPage?.(threadId, page);
     const live = this.store.readThread(threadId);
-    if (live) return await sanitizeTaskDetail(presentThread(live, page));
+    if (live) return await sanitizeTaskDetail(presentThread(live, page, hasEarlier));
     const history = await this.catalog?.readThread?.(threadId);
     if (!history) throw new Error("task-detail-not-found");
     return await sanitizeTaskDetail(presentThread({ threadId, revision: 0, state: history }, page));

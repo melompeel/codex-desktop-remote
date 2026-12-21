@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import WebSocket from "ws";
 
 type Message = Record<string, unknown> & { id?: string | number; method?: string };
 const MAX_BYTES = 64 * 1024 * 1024;
@@ -30,10 +31,16 @@ let ready = false;
 let socket: WebSocket | null = null;
 let stopped = false;
 
-function send(packet: object): void {
-  if (socket?.readyState !== WebSocket.OPEN) return;
-  if (socket.bufferedAmount > MAX_BYTES) { socket.close(); return; }
-  socket.send(JSON.stringify(packet));
+function send(packet: { raw?: string; [key: string]: unknown }): boolean {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  if (packet.raw && Buffer.byteLength(packet.raw) > MAX_BYTES) return false;
+  // The escaped JSON envelope can exceed the receiver's limit even if raw fits.
+  const encoded = JSON.stringify(packet);
+  const bytes = Buffer.byteLength(encoded);
+  if (bytes > MAX_BYTES) return false;
+  if (socket.bufferedAmount + bytes > MAX_BYTES) { socket.terminate(); return false; }
+  socket.send(encoded);
+  return true;
 }
 
 function state(kind: "hello" | "ready"): void {
@@ -41,15 +48,21 @@ function state(kind: "hello" | "ready"): void {
 }
 
 function writeToServer(raw: string, packet: Message, fromBridge: boolean): boolean {
-  if (!server.stdin.writable || server.stdin.writableLength + Buffer.byteLength(raw) > MAX_BYTES) return false;
+  if (!server.stdin.writable || (fromBridge && server.stdin.writableLength + Buffer.byteLength(raw) > MAX_BYTES)) return false;
   const { id, method } = packet;
   if (id != null && !method) {
     if (!requests.has(id)) return false;
     requests.delete(id);
   }
   if (id != null && method && TRACKED_CALLS.has(method)) calls.set(id, method);
-  if (!fromBridge) send({ kind: "desktop", raw });
-  server.stdin.write(raw + "\n");
+  if (!server.stdin.write(raw + "\n") && !fromBridge) {
+    incoming.pause();
+    server.stdin.once("drain", () => incoming.resume());
+  }
+  if (!fromBridge && id != null) {
+    if (!method) send({ kind: "desktop", raw: JSON.stringify({ id }) });
+    else if (TRACKED_CALLS.has(method)) send({ kind: "desktop", raw: JSON.stringify({ id, method }) });
+  }
   return true;
 }
 
@@ -84,7 +97,17 @@ outgoing.on("line", (raw) => {
       process.stdout.once("drain", () => outgoing.resume());
     }
   }
-  send({ kind: "server", raw });
+  const tracked = id != null && !method && calls.has(id);
+  const mirrored = (browserResponse || method || tracked) && send({ kind: "server", raw });
+  if (!mirrored && (browserResponse || tracked) && id != null) {
+    // Keep the full response on Desktop stdio. Only mirror a small acknowledgement
+    // for a huge resume, or explicitly fail an oversized remote read.
+    const thread = (packet.result as { thread?: { id?: string } } | undefined)?.thread;
+    const fallback = !browserResponse && thread?.id
+      ? { id, result: { thread: { id: thread.id } } }
+      : { id, error: { code: -32000, message: "remote-response-too-large" } };
+    send({ kind: "server", raw: JSON.stringify(fallback) });
+  }
 
   if (id != null && method) {
     requests.set(id, packet);
@@ -118,22 +141,22 @@ outgoing.on("line", (raw) => {
 async function connect(file: string): Promise<void> {
   const url = (await readFile(file, "utf8")).trim();
   if (!/^ws:\/\/127\.0\.0\.1:\d+\/desktop\/[\w-]{43}\/native$/.test(url)) return;
-  const connection = new WebSocket(url);
+  const connection = new WebSocket(url, {
+    handshakeTimeout: 3_000, maxPayload: MAX_BYTES, perMessageDeflate: false,
+  });
   socket = connection;
   await new Promise<void>((resolve) => {
-    const timeout = setTimeout(() => connection.close(), 3_000);
-    connection.addEventListener("open", () => {
-      clearTimeout(timeout);
-      state("hello");
-    });
-    connection.addEventListener("close", () => {
-      clearTimeout(timeout);
+    connection.once("open", () => state("hello"));
+    // ws closes failed handshakes itself. Closing again from an error handler
+    // can recursively dispatch errors and take down Desktop's stdio server.
+    connection.on("error", () => {});
+    connection.once("close", () => {
       if (socket === connection) socket = null;
       resolve();
-    }, { once: true });
-    connection.addEventListener("error", () => connection.close());
-    connection.addEventListener("message", ({ data }) => {
-      if (typeof data !== "string" || Buffer.byteLength(data) > MAX_BYTES) return;
+    });
+    connection.on("message", (payload, binary) => {
+      if (binary || socket !== connection) return;
+      const data = payload.toString();
       const request = message(data);
       if (!request) return;
       if (typeof request.receipt === "string" && typeof request.raw === "string") {

@@ -11,6 +11,7 @@ import type WebSocket from "ws";
 
 import type { CodexControlPort, TaskCreatorPort } from "../bridge/controller.js";
 import type { BridgeStore } from "../domain/store.js";
+import { presentThread, type TimelinePageOptions } from "../domain/presentation.js";
 import type { ApprovalDecision, ApprovalKind, TurnMessageOptions } from "../ipc/adapter.js";
 import type { IpcFrame } from "../ipc/types.js";
 import { findCodexDesktopAppExecutable } from "./desktop.js";
@@ -31,7 +32,6 @@ const RESERVED_PREFIX = "codex-remote:";
 interface DesktopSession {
   transport: DesktopTransport;
   ready: boolean;
-  syncing?: boolean;
   sandboxSetup: "failed" | "complete" | null;
   pending: Map<RpcId, Pending>;
   frontendCalls: Map<RpcId, string>;
@@ -39,6 +39,7 @@ interface DesktopSession {
   answered: Set<RpcId>;
   threads: Map<string, Json>;
   historyReads: Map<string, Promise<IpcFrame>>;
+  historyCursors: Map<string, string | null>;
 }
 
 interface DesktopTransport {
@@ -62,7 +63,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     private readonly spawnServer = spawnLocalServer,
   ) {}
 
-  get writable() { return this.session?.ready === true && !this.session.syncing; }
+  get writable() { return this.session?.ready === true; }
   get sandboxSetup() { return this.session?.sandboxSetup ?? null; }
   get compatibility() {
     return {
@@ -145,6 +146,38 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   async loadHistory(threadId: string): Promise<IpcFrame> {
     await this.discoverOwner(threadId);
     const session = this.requireSession();
+    if (session.historyCursors.has(threadId)) return success();
+    return this.fetchHistory(session, threadId);
+  }
+
+  async prepareHistoryPage(threadId: string, page: TimelinePageOptions): Promise<boolean> {
+    const session = this.session;
+    if (!session?.transport.answer || !session.threads.has(threadId)) return false;
+    if (!session.historyCursors.has(threadId)) {
+      try {
+        await this.fetchHistory(session, threadId);
+      } catch (error) {
+        // A newly created thread may not have a persisted rollout yet.
+        if (page.cursor || !this.store.readThread(threadId)) throw error;
+        return false;
+      }
+    }
+    // Local cursors are item anchors. Consume upstream pages only at the cached
+    // boundary, skipping batches containing only non-displayable events.
+    const seen = new Set<string>();
+    while (this.session === session) {
+      const cursor = session.historyCursors.get(threadId);
+      if (!cursor) break;
+      const live = this.store.readThread(threadId);
+      if (!live || presentThread(live, page).items.length) return true;
+      if (seen.has(cursor) || seen.size >= 10) throw new Error("history-cursor-expired");
+      seen.add(cursor);
+      await this.fetchHistory(session, threadId);
+    }
+    return false;
+  }
+
+  private fetchHistory(session: DesktopSession, threadId: string): Promise<IpcFrame> {
     const pending = session.historyReads.get(threadId);
     if (pending) return pending;
     const read = this.readHistory(session, threadId).finally(() => session.historyReads.delete(threadId));
@@ -153,12 +186,33 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   }
 
   private async readHistory(session: DesktopSession, threadId: string): Promise<IpcFrame> {
+    if (session.transport.answer) {
+      try {
+        const cursor = session.historyCursors.get(threadId);
+        const result = await this.request("thread/items/list", {
+          threadId, limit: 50, sortDirection: "desc", ...(cursor ? { cursor } : {}),
+        });
+        const current = session.threads.get(threadId);
+        if (this.session !== session || !current) throw new Error("desktop-owner-unavailable");
+        const next = typeof result.nextCursor === "string" ? result.nextCursor : null;
+        if (next && next === cursor) throw new Error("history-cursor-expired");
+        const turns = mergeHistory(array(result.data), array(current.turns));
+        session.historyCursors.set(threadId, next);
+        this.ingestThread(session, { id: threadId, turns });
+        return success();
+      } catch (error) {
+        // Only legacy servers without item pagination need a full snapshot.
+        if (!(error instanceof Error && error.message === "desktop-method-not-found")
+          || this.session !== session || session.historyCursors.has(threadId)) throw error;
+      }
+    }
     const version = this.store.readThread(threadId)?.revision;
     const result = await this.request("thread/read", { threadId, includeTurns: true });
     if (this.session !== session) throw new Error("desktop-app-server-unavailable");
     const thread = record(result.thread);
     // A snapshot read must not overwrite live notifications received while it was in flight.
     if (thread && session.threads.has(threadId) && version === this.store.readThread(threadId)?.revision) {
+      if (session.transport.answer) session.historyCursors.set(threadId, null);
       this.ingestThread(session, thread, true);
     }
     return success();
@@ -280,7 +334,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   private newSession(transport: DesktopTransport): DesktopSession {
     return {
       transport, ready: false, sandboxSetup: null, pending: new Map(), frontendCalls: new Map(),
-      requests: new Map(), answered: new Set(), threads: new Map(), historyReads: new Map(),
+      requests: new Map(), answered: new Set(), threads: new Map(), historyReads: new Map(), historyCursors: new Map(),
     };
   }
 
@@ -336,7 +390,6 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
   }
 
   private async restoreNative(session: DesktopSession, state: Json): Promise<void> {
-    session.syncing = true;
     session.ready = true;
     if (state.sandboxSetup === "complete" || state.sandboxSetup === "failed") {
       session.sandboxSetup = state.sandboxSetup;
@@ -346,15 +399,31 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
       if (typeof id === "string") session.threads.set(id, { id });
     }
     for (const approval of array(state.approvals)) this.fromServer(session, JSON.stringify(approval));
-    try {
-      const ids = [...session.threads.keys()];
-      // Re-read the current server state rather than replaying previously executed writes.
-      for (let offset = 0; offset < ids.length && this.session === session; offset += 8) {
-        await Promise.allSettled(ids.slice(offset, offset + 8).map((id) => this.loadHistory(id)));
-      }
-    } finally {
-      session.syncing = false;
-      if (this.session === session) this.events.emit("connection");
+    this.events.emit("connection");
+    // A rollout can be hundreds of MB. Restore ownership and approvals first,
+    // then fetch only metadata, without replaying writes or blocking the link.
+    const ids = [...session.threads.keys()];
+    for (let offset = 0; offset < ids.length && this.session === session; offset += 2) {
+      await Promise.allSettled(ids.slice(offset, offset + 2).map(async (threadId) => {
+        const before = session.threads.get(threadId);
+        if (!before) return;
+        const result = await this.request("thread/read", { threadId, includeTurns: false });
+        const thread = record(result.thread);
+        if (thread?.id !== threadId || this.session !== session || session.threads.get(threadId) !== before) return;
+        this.ingestThread(session, thread);
+        if (record(thread.status)?.type !== "active" || array(thread.turns).length) return;
+        const latest = await this.request("thread/turns/list", {
+          threadId, limit: 1, itemsView: "notLoaded", sortDirection: "desc",
+        });
+        const current = session.threads.get(threadId);
+        const turn = array(latest.data)[0];
+        if (this.session !== session || !current || !turn || record(current.threadRuntimeStatus)?.type !== "active") return;
+        const turns = array(current.turns);
+        const index = turns.findIndex(entry => entry.id === turn.id);
+        if (index >= 0) turns[index] = { ...turn, ...turns[index] };
+        else if (!turns.some(entry => entry.status === "inProgress")) turns.push(turn);
+        this.ingestThread(session, { id: threadId, turns });
+      }));
     }
   }
 
@@ -387,7 +456,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     const id = rpcId(msg.id);
     const method = typeof msg.method === "string" ? msg.method : null;
     if (!method && typeof id === "string" && id.startsWith(RESERVED_PREFIX)) {
-      this.settle(session, id, !msg.error, record(msg.result) ?? {});
+      this.settle(session, id, !msg.error, record(msg.result) ?? {}, record(msg.error)?.code);
       return;
     }
     session.transport.forward(raw);
@@ -409,7 +478,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
         session.ready = true;
         this.events.emit("connection");
       }
-      if (requestMethod === "thread/start" || requestMethod === "thread/resume") {
+      if (requestMethod === "thread/start" || requestMethod === "thread/resume" || requestMethod === "thread/fork") {
         const thread = record(record(msg.result)?.thread);
         if (thread) this.ingestThread(session, thread);
       }
@@ -438,6 +507,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     }
     if (method === "thread/closed") {
       session.threads.delete(threadId);
+      session.historyCursors.delete(threadId);
       for (const [id, request] of session.requests) {
         if (record(request.params)?.threadId === threadId) session.requests.delete(id);
       }
@@ -508,13 +578,13 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     });
   }
 
-  private settle(session: DesktopSession, id: string, accepted: boolean, value: Json): void {
+  private settle(session: DesktopSession, id: string, accepted: boolean, value: Json, code?: unknown): void {
     const pending = session.pending.get(id);
     if (!pending) return;
     clearTimeout(pending.timer);
     session.pending.delete(id);
     if (accepted) pending.resolve(value);
-    else pending.reject(new Error("desktop-app-server-request-failed"));
+    else pending.reject(new Error(code === -32601 ? "desktop-method-not-found" : "desktop-app-server-request-failed"));
   }
 
   private async answer(session: DesktopSession, id: RpcId, result: Json): Promise<void> {
@@ -558,6 +628,28 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     for (const id of session.threads.keys()) this.store.removeLiveThread(id);
     this.events.emit("connection");
   }
+}
+
+function mergeHistory(newestFirst: Json[], live: Json[]): Json[] {
+  const history = new Map<string, Json[]>();
+  for (const row of newestFirst.reverse()) {
+    const item = record(row.item);
+    if (!item || typeof row.turnId !== "string") continue;
+    const items = history.get(row.turnId) ?? [];
+    items.push(item);
+    history.set(row.turnId, items);
+  }
+  // Live notifications may have updated the same item while the read was pending.
+  const merged = live.map((turn) => {
+    if (typeof turn.id !== "string") return turn;
+    const older = history.get(turn.id);
+    if (!older) return turn;
+    history.delete(turn.id);
+    const items = array(turn.items);
+    const ids = new Set(items.map(item => item.id));
+    return { ...turn, items: [...older.filter(item => !ids.has(item.id)), ...items] };
+  });
+  return [...Array.from(history, ([id, items]) => ({ id, items })), ...merged];
 }
 
 function spawnLocalServer(executable: string): ChildProcessWithoutNullStreams {

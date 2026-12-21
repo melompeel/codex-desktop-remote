@@ -97,12 +97,13 @@ const MAX_ITEMS = 200;
 export function presentThread(
   thread: ThreadStream,
   options: TimelinePageOptions = {},
+  hasEarlier = false,
 ): TaskDetail {
   const limit = options.limit ?? MAX_ITEMS;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ITEMS) {
     throw new Error("invalid-history-limit");
   }
-  const page = pageTimelineItems(collectTimelineWindow(thread, limit, options.cursor), limit);
+  const page = pageTimelineItems(collectTimelineWindow(thread, limit, options.cursor), limit, hasEarlier);
   return {
     threadId: thread.threadId,
     title: readString(thread.state.title) || readString(thread.state.name) || "Untitled task",
@@ -168,6 +169,7 @@ function collectTimelineWindow(thread: ThreadStream, limit: number, cursor?: str
 function pageTimelineItems(
   items: TimelineItem[],
   limit: number,
+  hasEarlier: boolean,
 ): {
   items: TimelineItem[];
   hasMoreHistory: boolean;
@@ -191,10 +193,10 @@ function pageTimelineItems(
     .map((index) => items[index]!)
     .slice(-(limit - Math.min(limit, end - start)));
   const page = [...anchors, ...items.slice(start, end)];
-  const historyCursor = start > 0 ? encodeTimelineCursor(items[start]!) : undefined;
+  const historyCursor = start > 0 || hasEarlier ? encodeTimelineCursor(items[start]!) : undefined;
   return {
     items: page,
-    hasMoreHistory: start > 0,
+    hasMoreHistory: Boolean(historyCursor),
     ...(historyCursor ? { historyCursor } : {}),
   };
 }
