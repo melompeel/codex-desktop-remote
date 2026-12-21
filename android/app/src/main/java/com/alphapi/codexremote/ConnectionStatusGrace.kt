@@ -22,6 +22,7 @@ internal class ConnectionStatusGrace(
 
     @Synchronized
     fun disconnected(immediate: Boolean = false) {
+        if (!immediate && disconnectJob?.isActive == true) return
         disconnectJob?.cancel()
         disconnectJob = null
         if (immediate || !visibleConnected) {
@@ -31,6 +32,7 @@ internal class ConnectionStatusGrace(
         disconnectJob = scope.launch {
             delay(gracePeriodMs)
             synchronized(this@ConnectionStatusGrace) {
+                if (disconnectJob !== coroutineContext[Job]) return@synchronized
                 disconnectJob = null
                 setVisible(false)
             }

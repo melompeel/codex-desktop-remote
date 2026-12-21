@@ -81,6 +81,9 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -313,18 +316,22 @@ private fun ConversationTimeline(
     onLoadAllHistory: () -> Unit,
 ) {
     val context = LocalContext.current
-    val blocks = remember(detail.items) { presentConversation(detail.items) }
-    val resourcesById = remember(detail.items) {
-        detail.items.flatMap { it.resources }.associateBy { it.resourceId }
-    }
-    val markwon = remember(context, resourcesById, onOpenResource) {
+    val presenter = remember(detail.threadId) { ConversationPresenter() }
+    val blocks = remember(detail.items) { presenter.present(detail.items) }
+    val resourcesById by rememberUpdatedState(remember(detail.items) {
+        buildMap {
+            detail.items.forEach { item -> item.resources.forEach { put(it.resourceId, it) } }
+        }
+    })
+    val openResource by rememberUpdatedState(onOpenResource)
+    val markwon = remember(context) {
         Markwon.builder(context)
             .usePlugin(object : AbstractMarkwonPlugin() {
                 override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
                         if (link.startsWith("codexremote://resource/")) {
                             val resourceId = link.substringAfterLast('/')
-                            resourcesById[resourceId]?.let(onOpenResource)
+                            resourcesById[resourceId]?.let(openResource)
                             return@linkResolver
                         }
                         if (!isAllowedExternalLink(link)) return@linkResolver
@@ -340,30 +347,53 @@ private fun ConversationTimeline(
             })
             .build()
     }
-    val listState = rememberLazyListState()
+    val listState = key(detail.threadId) { rememberLazyListState() }
     val coroutineScope = rememberCoroutineScope()
     var positionedInitially by remember(detail.threadId) { mutableStateOf(false) }
     var autoRequestedCursor by remember(detail.threadId) { mutableStateOf<String?>(null) }
     var automaticallyLoadedPages by remember(detail.threadId) { mutableIntStateOf(0) }
     val showHistoryRetry = detail.hasMoreHistory && historyLoadFailed && !loadingOlderHistory
-    val showLoadAll = detail.hasMoreHistory && automaticallyLoadedPages >= AUTOMATIC_HISTORY_PAGE_LIMIT &&
-        !loadingOlderHistory && !showHistoryRetry
+    val showPageActions = detail.hasMoreHistory && !loadingOlderHistory && !showHistoryRetry &&
+        (automaticallyLoadedPages >= AUTOMATIC_HISTORY_PAGE_LIMIT || autoRequestedCursor == detail.historyCursor)
     val showHistoryProgress = detail.hasMoreHistory && loadingOlderHistory
-    val showJumpToLatest by remember {
+    val showJumpToLatest by remember(listState) {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             total > 2 && lastVisible < total - 2
         }
     }
-    LaunchedEffect(detail.threadId, detail.revision, detail.items.size) {
-        val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        val nearLatest = lastVisible >= total - 4
-        if (!positionedInitially || nearLatest) {
-            listState.animateScrollToItem(total - 1)
+    val headerCount = if (showHistoryRetry || showPageActions || showHistoryProgress) 1 else 0
+    // Sample the previous layout before LazyColumn receives the new page. A loading
+    // header may be the first visible row, so anchor to the first actual message.
+    val previousLayout = remember(listState, blocks, detail.status) {
+        Snapshot.withoutReadObservation { listState.layoutInfo }
+    }
+    LaunchedEffect(listState, blocks, detail.status) {
+        if (blocks.isEmpty()) return@LaunchedEffect
+        if (!positionedInitially) {
+            val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+            listState.scrollToItem(total - 1)
+            positionedInitially = true
+            return@LaunchedEffect
         }
-        positionedInitially = true
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        val anchor = previousLayout.visibleItemsInfo.firstOrNull {
+            (it.key as? String)?.startsWith("message:") == true
+        }
+        if (anchor != null && blocks.getOrNull(anchor.index - headerCount)?.stableKey() != anchor.key) {
+            val index = blocks.indexOfFirst { it.stableKey() == anchor.key }
+            if (index >= 0 && index + headerCount > anchor.index) {
+                listState.scrollToItem(index + headerCount, -anchor.offset)
+                return@LaunchedEffect
+            }
+        }
+        val last = previousLayout.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
+        val wasAtBottom = last.index == previousLayout.totalItemsCount - 1 &&
+            last.offset + last.size <= previousLayout.viewportEndOffset
+        if (wasAtBottom && !loadingOlderHistory) {
+            listState.scrollToItem(headerCount + blocks.lastIndex + if (detail.status == "active") 1 else 0)
+        }
     }
 
     LaunchedEffect(
@@ -372,6 +402,7 @@ private fun ConversationTimeline(
         detail.hasMoreHistory,
         detail.historyCursor,
         loadingOlderHistory,
+        historyLoadFailed,
     ) {
         if (
             !positionedInitially ||
@@ -417,7 +448,7 @@ private fun ConversationTimeline(
                         }
                     }
                 }
-            } else if (showLoadAll) {
+            } else if (showPageActions) {
                 item("load-all-history") {
                     Row(
                         Modifier.fillMaxWidth().height(44.dp),
@@ -425,11 +456,17 @@ private fun ConversationTimeline(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(
-                            onClick = onLoadAllHistory,
-                            modifier = Modifier.testTag("loadAllHistory"),
+                            onClick = onLoadOlderHistory,
+                            modifier = Modifier.testTag("loadOlderHistory"),
                         ) {
                             Icon(Icons.Default.History, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
+                            Text("加载更早记录")
+                        }
+                        TextButton(
+                            onClick = onLoadAllHistory,
+                            modifier = Modifier.testTag("loadAllHistory"),
+                        ) {
                             Text("加载全部历史记录")
                         }
                     }
@@ -467,11 +504,7 @@ private fun ConversationTimeline(
             }
             itemsIndexed(
                 blocks,
-                key = { _, block -> when (block) {
-                    is ConversationBlock.Item -> "${block.item.turnId}:${block.item.id}"
-                    is ConversationBlock.Process -> "${block.turnId}:process:${block.items.firstOrNull()?.id}"
-                    is ConversationBlock.QuestionReply -> "${block.turnId}:question:${block.sourceItemId}"
-                } },
+                key = { _, block -> block.stableKey() },
             ) { index, block ->
                 val turnId = when (block) {
                     is ConversationBlock.Item -> block.item.turnId
@@ -833,14 +866,13 @@ private fun MarkdownBody(
 ) {
     val segments = remember(markdown) { splitMarkdownSegments(markdown) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        segments.forEachIndexed { index, segment ->
+        segments.forEach { segment ->
             when (segment) {
                 is MarkdownSegment.Prose -> MarkdownProse(
                     markdown = segment.markdown,
                     markwon = markwon,
                     textSizeSp = textSizeSp,
                     textColor = textColor,
-                    key = index,
                 )
                 is MarkdownSegment.Code -> CodeBlock(segment.code, segment.language)
                 is MarkdownSegment.Table -> MarkdownTable(segment, markwon, textColor)
@@ -884,7 +916,6 @@ private fun MarkdownTable(
                             markwon = markwon,
                             textSizeSp = 14f,
                             textColor = textColor,
-                            key = rowIndex * table.header.size + columnIndex,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -904,7 +935,6 @@ private fun MarkdownProse(
     markwon: Markwon,
     textSizeSp: Float,
     textColor: Color,
-    key: Int,
     modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     val linkColor = MaterialTheme.colorScheme.primary.toArgb()
@@ -923,9 +953,11 @@ private fun MarkdownProse(
             view.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
             view.setTextColor(textColor.toArgb())
             view.setLinkTextColor(linkColor)
-            view.tag = key
-            markwon.setMarkdown(view, markdown)
-            view.contentDescription = view.text
+            if (view.tag != markdown) {
+                markwon.setMarkdown(view, markdown)
+                view.tag = markdown
+                view.contentDescription = view.text
+            }
         },
         modifier = modifier.semantics {
             contentDescription = accessibleText

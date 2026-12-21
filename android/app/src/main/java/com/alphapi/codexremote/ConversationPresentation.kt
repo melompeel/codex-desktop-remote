@@ -31,19 +31,38 @@ internal sealed interface ConversationBlock {
     ) : ConversationBlock
 }
 
-internal fun presentConversation(items: List<TimelineItemDto>): List<ConversationBlock> {
-    if (items.isEmpty()) return emptyList()
-    val result = mutableListOf<ConversationBlock>()
-    var cursor = 0
-    while (cursor < items.size) {
-        val turnId = items[cursor].turnId
-        val end = items.indexOfFirst(cursor) { it.turnId != turnId }
-            .takeIf { it >= 0 }
-            ?: items.size
-        result += presentTurn(items.subList(cursor, end))
-        cursor = end
+internal fun ConversationBlock.stableKey(): String = when (this) {
+    is ConversationBlock.Item -> "message:item:${item.turnId}:${item.id}"
+    is ConversationBlock.Process -> "message:process:$turnId:${items.first().id}"
+    is ConversationBlock.QuestionReply -> "message:question:$turnId:$sourceItemId"
+}
+
+internal fun presentConversation(items: List<TimelineItemDto>) = ConversationPresenter().present(items)
+
+/** Reuse unchanged turns across page inserts and streaming updates. */
+internal class ConversationPresenter {
+    private data class Turn(val rows: List<TimelineItemDto>, val blocks: List<ConversationBlock>)
+    private var previous = emptyMap<String, Turn>()
+
+    fun present(items: List<TimelineItemDto>): List<ConversationBlock> {
+        val result = mutableListOf<ConversationBlock>()
+        val turns = mutableMapOf<String, Turn>()
+        var cursor = 0
+        while (cursor < items.size) {
+            val turnId = items[cursor].turnId
+            val end = items.indexOfFirst(cursor) { it.turnId != turnId }
+                .takeIf { it >= 0 }
+                ?: items.size
+            val rows = items.subList(cursor, end)
+            val turn = previous[turnId]?.takeIf { it.rows == rows }
+                ?: Turn(rows.toList(), presentTurn(rows))
+            turns[turnId] = turn
+            result += turn.blocks
+            cursor = end
+        }
+        previous = turns
+        return result
     }
-    return result
 }
 
 private fun presentTurn(items: List<TimelineItemDto>): List<ConversationBlock> {

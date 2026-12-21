@@ -58,9 +58,10 @@ class RemoteRepository private constructor(context: Context) {
     private val mediaCache = TaskMediaCache(File(applicationContext.cacheDir, "task_media"))
     private val snapshotCache = TaskSnapshotCache(File(applicationContext.filesDir, "task_snapshots"))
     private val mediaJobs = mutableMapOf<String, Job>()
-    private val historyJobs = mutableMapOf<String, Job>()
-    private var activeConnection: StoredConnection? = null
-    private var selectionGeneration = 0L
+    private val historyLock = Any()
+    @Volatile private var historyJob: Job? = null
+    @Volatile private var activeConnection: StoredConnection? = null
+    @Volatile private var selectionGeneration = 0L
     private var networkReconnectJob: Job? = null
     private val networkMonitor = NetworkChangeMonitor(applicationContext, ::scheduleNetworkReconnect)
 
@@ -438,110 +439,73 @@ class RemoteRepository private constructor(context: Context) {
     }
 
     private fun loadHistory(threadId: String, loadAll: Boolean) {
-        val snapshot = mutableState.value
-        val current = snapshot.taskDetail?.takeIf { it.threadId == threadId } ?: return
-        current.historyCursor ?: return
-        if (!current.hasMoreHistory || threadId in snapshot.loadingOlderHistoryThreads) return
-        val bridge = api ?: return
-        update {
-            it.copy(
-                loadingOlderHistoryThreads = it.loadingOlderHistoryThreads + threadId,
-                loadingAllHistoryThreads = if (loadAll) it.loadingAllHistoryThreads + threadId else it.loadingAllHistoryThreads,
-                historyLoadProgressByThread = it.historyLoadProgressByThread + (threadId to 0),
-                historyLoadErrorThreads = it.historyLoadErrorThreads - threadId,
-                error = null,
-            )
-        }
-        val job = scope.launch {
-            var pagesLoaded = 0
-            var retryAfterFailure = false
-            try {
-                while (true) {
-                    val state = mutableState.value
-                    val detail = state.taskDetail?.takeIf {
-                        state.selectedThreadId == threadId && it.threadId == threadId
-                    } ?: break
-                    val cursor = detail.historyCursor ?: break
-                    if (!detail.hasMoreHistory || api !== bridge) break
-                    val older = bridge.taskDetail(threadId, cursor)
-                    var merged: TaskDetailDto? = null
-                    update { latest ->
-                        val visible = latest.taskDetail
-                        if (latest.selectedThreadId != threadId || visible?.threadId != threadId || api !== bridge) {
-                            latest
-                        } else {
-                            merged = mergeOlderHistory(visible, older)
-                            latest.copy(
-                                taskDetail = merged,
-                                historyLoadProgressByThread = latest.historyLoadProgressByThread +
-                                    (threadId to (pagesLoaded + 1)),
+        synchronized(historyLock) {
+            val state = mutableState.value
+            val detail = state.taskDetail ?: return
+            val cursor = detail.historyCursor ?: return
+            if (state.selectedThreadId != threadId || detail.threadId != threadId ||
+                !detail.hasMoreHistory || historyJob != null || authorizationExpired
+            ) return
+            val bridge = api ?: return
+            val generation = selectionGeneration
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                val owner = coroutineContext[Job]!!
+                fun isCurrent(snapshot: RemoteState) = historyJob === owner && api === bridge &&
+                    generation == selectionGeneration && snapshot.selectedThreadId == threadId
+
+                try {
+                    loadHistoryPages(
+                        threadId, cursor, loadAll, fetch = { bridge.taskDetail(threadId, it) },
+                    ) { requested, older, pages ->
+                        var applied = false
+                        update { latest ->
+                            val visible = latest.taskDetail
+                            applied = isCurrent(latest) && visible?.threadId == threadId &&
+                                visible.historyCursor == requested
+                            if (!applied || visible == null) latest else latest.copy(
+                                taskDetail = mergeOlderHistory(visible, older),
+                                historyLoadProgressByThread = latest.historyLoadProgressByThread + (threadId to pages),
                             )
                         }
+                        applied
                     }
-                    val result = merged ?: break
-                    pagesLoaded += 1
-                    saveCachedDetail(result)
-                    if (!loadAll || !result.hasMoreHistory || result.historyCursor == null) break
-                    check(result.historyCursor != cursor) { "历史记录游标没有继续前进" }
-                }
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                if (api === bridge && mutableState.value.selectedThreadId == threadId) {
-                    val presentation = refreshFailurePresentation(error, mutableState.value)
-                    when {
-                        isAuthorizationFailure(error) -> {
-                            update {
-                                it.copy(historyLoadErrorThreads = it.historyLoadErrorThreads + threadId)
-                            }
-                            recordError(error)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (isCurrent(mutableState.value)) {
+                        if (isAuthorizationFailure(error)) recordError(error)
+                        else update {
+                            if (isCurrent(it)) it.copy(historyLoadErrorThreads = it.historyLoadErrorThreads + threadId)
+                            else it
                         }
-                        presentation.shouldRetry && !presentation.isError -> {
-                            retryAfterFailure = true
+                    }
+                } finally {
+                    synchronized(historyLock) {
+                        if (historyJob === owner) {
+                            historyJob = null
                             update {
                                 it.copy(
-                                    historyLoadErrorThreads = it.historyLoadErrorThreads - threadId,
-                                    error = null,
+                                    loadingOlderHistoryThreads = it.loadingOlderHistoryThreads - threadId,
+                                    loadingAllHistoryThreads = it.loadingAllHistoryThreads - threadId,
                                 )
                             }
-                        }
-                        else -> update {
-                            it.copy(
-                                historyLoadErrorThreads = it.historyLoadErrorThreads + threadId,
-                                error = null,
-                            )
-                        }
-                    }
-                }
-            } finally {
-                synchronized(historyJobs) {
-                    if (historyJobs[threadId] == coroutineContext[Job]) historyJobs.remove(threadId)
-                }
-                update {
-                    it.copy(
-                        loadingOlderHistoryThreads = it.loadingOlderHistoryThreads - threadId,
-                        loadingAllHistoryThreads = it.loadingAllHistoryThreads - threadId,
-                    )
-                }
-                if (retryAfterFailure) {
-                    scope.launch {
-                        delay(1_500)
-                        val latest = mutableState.value
-                        val active = latest.tasks.firstOrNull { it.threadId == threadId }
-                            ?.status
-                            ?.lowercase() in setOf("active", "inprogress", "running")
-                        if (
-                            api === bridge &&
-                            latest.connected &&
-                            latest.selectedThreadId == threadId &&
-                            active
-                        ) {
-                            loadHistory(threadId, loadAll)
+                            // Persist once, including any live updates received while paging.
+                            mutableState.value.taskDetail?.takeIf { it.threadId == threadId }?.let(::saveCachedDetail)
                         }
                     }
                 }
             }
+            historyJob = job
+            update {
+                it.copy(
+                    loadingOlderHistoryThreads = it.loadingOlderHistoryThreads + threadId,
+                    loadingAllHistoryThreads = if (loadAll) it.loadingAllHistoryThreads + threadId else it.loadingAllHistoryThreads,
+                    historyLoadProgressByThread = it.historyLoadProgressByThread + (threadId to 0),
+                    historyLoadErrorThreads = it.historyLoadErrorThreads - threadId,
+                )
+            }
+            job.start()
         }
-        synchronized(historyJobs) { historyJobs[threadId] = job }
     }
 
     fun markTaskViewed(threadId: String) {
@@ -1044,6 +1008,7 @@ class RemoteRepository private constructor(context: Context) {
         )
         val projects = payload.taskPage.projects ?: previous.projects
         val completedReviewThreadIds = pendingReviewStore.observe(tasks)
+        val requestedGeneration = selectionGeneration
         val requestedSelection = mutableState.value.selectedThreadId
         val latestDetailResult = requestedSelection?.let { selected ->
             runCatching { bridge.taskDetail(selected) }
@@ -1059,6 +1024,7 @@ class RemoteRepository private constructor(context: Context) {
         if (api !== bridge) return
         var detailToCache: TaskDetailDto? = null
         update { current ->
+            if (api !== bridge || requestedGeneration != selectionGeneration) return@update current
             val resolved = resolveSelectedTaskRefresh(
                 selectedThreadId = current.selectedThreadId,
                 currentDetail = current.taskDetail,
@@ -1110,9 +1076,7 @@ class RemoteRepository private constructor(context: Context) {
             if (tasks != previous.tasks || projects != previous.projects) {
                 runCatching { snapshotCache.saveTasks(key, tasks, projects) }
             }
-            detailToCache?.let { detail ->
-                runCatching { snapshotCache.saveDetail(key, detail) }
-            }
+            detailToCache?.let(::saveCachedDetail)
         }
         if (detailFailurePresentation?.shouldRetry == true) scheduleRefresh(1_500)
     }
@@ -1195,9 +1159,10 @@ class RemoteRepository private constructor(context: Context) {
     }
 
     private fun cancelHistoryLoads() {
-        synchronized(historyJobs) {
-            historyJobs.values.forEach(Job::cancel)
-            historyJobs.clear()
+        synchronized(historyLock) {
+            val previous = historyJob
+            historyJob = null
+            previous?.cancel()
         }
     }
 
@@ -1250,8 +1215,17 @@ class RemoteRepository private constructor(context: Context) {
     private fun activeCacheKey(): String? = activeConnection?.let(::cacheKey)
 
     private fun saveCachedDetail(detail: TaskDetailDto) {
-        activeCacheKey()?.let { key ->
-            runCatching { snapshotCache.saveDetail(key, detail) }
+        val key = activeCacheKey() ?: return
+        if (detail.threadId in mutableState.value.loadingOlderHistoryThreads) return
+        scope.launch {
+            synchronized(snapshotCache) {
+                val latest = mutableState.value
+                if (activeCacheKey() == key && latest.taskDetail === detail &&
+                    detail.threadId !in latest.loadingOlderHistoryThreads
+                ) {
+                    runCatching { snapshotCache.saveDetail(key, detail) }
+                }
+            }
         }
     }
 

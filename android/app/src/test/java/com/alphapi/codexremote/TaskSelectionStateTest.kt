@@ -45,6 +45,7 @@ class TaskSelectionStateTest {
 
         assertEquals(true, shouldReconnectForNetworkChange(null, wifi))
         assertEquals(false, shouldReconnectForNetworkChange(wifi, wifi))
+        assertEquals(false, shouldReconnectForNetworkChange(wifi, wifi.copy(validated = false)))
         assertEquals(true, shouldReconnectForNetworkChange(wifi, cellular))
         assertEquals(true, shouldReconnectForNetworkChange(cellular, null))
     }

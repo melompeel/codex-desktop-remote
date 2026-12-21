@@ -47,11 +47,18 @@ class BridgeApi(
 ) {
     private val root = BridgeEndpoint.normalize(baseUrl)
     private val json = Json { ignoreUnknownKeys = true }
+    // Keep paging independent of media downloads and live refreshes, with the same route and pool.
+    private val historyClient = client.newBuilder()
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 1 })
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .build()
     private val taskCreationClient = client.newBuilder()
         .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
     fun close() {
+        historyClient.dispatcher.cancelAll()
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
     }
@@ -93,7 +100,7 @@ class BridgeApi(
     suspend fun taskDetail(threadId: String, historyCursor: String? = null): TaskDetailDto {
         val path = "/v1/tasks/$threadId?historyLimit=50" +
             historyCursor?.let { "&historyCursor=${encodeQuery(it)}" }.orEmpty()
-        return execute("GET", path) { response ->
+        return execute("GET", path, httpClient = if (historyCursor == null) client else historyClient) { response ->
             json.decodeFromString<TaskDetailResponse>(response.body!!.string()).task
         }
     }

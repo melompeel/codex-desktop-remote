@@ -10,6 +10,26 @@ internal data class HistoryViewport(
 
 internal const val AUTOMATIC_HISTORY_PAGE_LIMIT = 2
 
+internal suspend fun loadHistoryPages(
+    threadId: String,
+    firstCursor: String,
+    loadAll: Boolean,
+    fetch: suspend (String) -> TaskDetailDto,
+    applyPage: (String, TaskDetailDto, Int) -> Boolean,
+) {
+    val visited = mutableSetOf<String>()
+    var cursor = firstCursor
+    do {
+        visited += cursor
+        val older = fetch(cursor)
+        check(older.threadId == threadId)
+        val next = older.historyCursor
+        check(!older.hasMoreHistory || (!next.isNullOrBlank() && next !in visited))
+        if (!applyPage(cursor, older, visited.size) || !older.hasMoreHistory || next == null) return
+        cursor = next
+    } while (loadAll)
+}
+
 internal fun canAutomaticallyLoadHistory(
     pagesLoaded: Int,
     lastRequestedCursor: String?,
@@ -41,9 +61,19 @@ internal fun mergeOlderHistory(
     older: TaskDetailDto,
 ): TaskDetailDto {
     if (current.threadId != older.threadId) return current
+    // The Bridge may repeat the user prompt across pages of one long turn.
+    // Only index the incoming page, keeping the live copy of any shared row.
+    val prefix = older.items
+    val positions = pagePositions(prefix)
+    val items = buildList(prefix.size + current.items.size) {
+        addAll(prefix)
+        for (item in current.items) {
+            val index = positions[item.turnId]?.get(item.id)
+            if (index == null) add(item) else set(index, item)
+        }
+    }
     return current.copy(
-        revision = maxOf(current.revision, older.revision),
-        items = mergeTimelineItems(older.items, current.items),
+        items = items,
         hasMoreHistory = older.hasMoreHistory,
         historyCursor = older.historyCursor,
     )
@@ -53,9 +83,17 @@ internal fun mergeLatestHistory(
     current: TaskDetailDto?,
     latest: TaskDetailDto,
 ): TaskDetailDto {
-    if (current?.threadId != latest.threadId) return latest
+    if (current?.threadId != latest.threadId || current.items.isEmpty()) return latest
+    val offset = current.items.size - latest.items.size
+    // A follow after reconnect can expand a partial live snapshot in either direction.
+    val unchangedTail = offset >= 0 && latest.items.indices.all { current.items[offset + it] == latest.items[it] }
+    if (unchangedTail && offset == 0) return latest.copy(items = current.items)
+    if (!unchangedTail && offset <= 0) {
+        val positions = pagePositions(latest.items)
+        if (current.items.all { positions[it.turnId]?.containsKey(it.id) == true }) return latest
+    }
     return latest.copy(
-        items = mergeTimelineItems(current.items, latest.items),
+        items = if (unchangedTail) current.items else mergeTimelineItems(current.items, latest.items),
         hasMoreHistory = current.hasMoreHistory,
         historyCursor = current.historyCursor,
     )
@@ -65,10 +103,20 @@ private fun mergeTimelineItems(
     older: List<TimelineItemDto>,
     newer: List<TimelineItemDto>,
 ): List<TimelineItemDto> {
-    val merged = linkedMapOf<String, TimelineItemDto>()
-    older.forEach { merged[timelineItemKey(it)] = it }
-    newer.forEach { merged[timelineItemKey(it)] = it }
-    return merged.values.toList()
+    // Insert previously missing messages before their next shared anchor, even
+    // when an old cached prefix precedes the refreshed window.
+    val positions = pagePositions(newer)
+    return buildList(older.size + newer.size) {
+        var next = 0
+        for (row in older) {
+            val index = positions[row.turnId]?.get(row.id)
+            if (index == null) add(row)
+            else while (next <= index) add(newer[next++])
+        }
+        while (next < newer.size) add(newer[next++])
+    }
 }
 
-private fun timelineItemKey(item: TimelineItemDto): String = "${item.turnId}\u0000${item.id}"
+private fun pagePositions(page: List<TimelineItemDto>) =
+    page.indices.groupBy { page[it].turnId }
+        .mapValues { (_, indices) -> indices.associateBy { page[it].id } }

@@ -97,6 +97,8 @@ class ConversationPaneTest {
     @Test
     fun loadsOlderConversationHistoryWhenTheUserScrollsToTheTop() {
         var requested = false
+        var first by mutableStateOf(1)
+        var loading by mutableStateOf(false)
         compose.setContent {
             MaterialTheme {
                 TaskConversationPane(
@@ -106,7 +108,7 @@ class ConversationPaneTest {
                         title = "History",
                         status = "idle",
                         revision = 1,
-                        items = (1..80).map { index ->
+                        items = (first..80).map { index ->
                             TimelineItemDto(
                                 id = "item-$index",
                                 turnId = "turn-$index",
@@ -115,7 +117,7 @@ class ConversationPaneTest {
                             )
                         },
                         hasMoreHistory = true,
-                        historyCursor = "older-cursor",
+                        historyCursor = "older-cursor-$first",
                     ),
                     canWrite = true,
                     draft = "",
@@ -135,15 +137,29 @@ class ConversationPaneTest {
                     onOpenSettings = {},
                     onAttachmentsSelected = {},
                     onRemoveAttachment = {},
-                    onLoadOlderHistory = { requested = true },
+                    loadingOlderHistory = loading,
+                    onLoadOlderHistory = {
+                        requested = true
+                        loading = true
+                    },
                 )
             }
         }
 
         compose.waitForIdle()
+        compose.onNodeWithContentDescription("回复 80").assertIsDisplayed()
         compose.onAllNodesWithTag("loadOlderHistory").assertCountEquals(0)
         compose.onNodeWithTag("conversationTimeline").performScrollToIndex(0)
         compose.waitUntil(timeoutMillis = 3_000) { requested }
+        val anchor = compose.onNodeWithContentDescription("回复 1")
+        val before = anchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        compose.runOnIdle {
+            first = -49
+            loading = false
+        }
+        val after = anchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        assertEquals("prepending 50 messages must preserve the visible row", before, after, 2f)
+        compose.onAllNodesWithContentDescription("回复 80").assertCountEquals(0)
     }
 
     @Test
@@ -254,6 +270,11 @@ class ConversationPaneTest {
         }
 
         compose.waitUntil(timeoutMillis = 5_000) { automaticRequests == 2 }
+        compose.onNodeWithTag("loadOlderHistory").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(3, automaticRequests)
+            assertTrue(!loadAllRequested)
+        }
         compose.onNodeWithTag("loadAllHistory").assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(loadAllRequested) }
     }
@@ -587,6 +608,7 @@ class ConversationPaneTest {
         compose.onNodeWithTag("timelineImage:$mediaId").assertIsDisplayed()
         compose.onNodeWithContentDescription("选择电脑文件").performClick()
         compose.onNodeWithText("电脑文件").assertIsDisplayed()
+        compose.onNodeWithText("docs").performClick()
         compose.onNodeWithText("guide.md").performClick()
         compose.runOnIdle {
             assertTrue(loadRequested)

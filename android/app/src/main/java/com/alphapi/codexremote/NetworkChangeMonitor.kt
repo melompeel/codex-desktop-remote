@@ -17,7 +17,11 @@ internal data class NetworkTransportSignature(
 internal fun shouldReconnectForNetworkChange(
     previous: NetworkTransportSignature?,
     current: NetworkTransportSignature?,
-): Boolean = previous != current
+): Boolean {
+    // Internet validation can flap while the local Bridge remains reachable.
+    if (previous == null || current == null) return previous != current
+    return previous.copy(validated = current.validated) != current
+}
 
 internal class NetworkChangeMonitor(
     context: Context,

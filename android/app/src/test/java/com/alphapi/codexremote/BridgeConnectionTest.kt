@@ -21,6 +21,51 @@ import org.junit.Test
 
 class BridgeConnectionTest {
     @Test
+    fun pagingDoesNotOccupyTheLastLiveRefreshSlotAndClosesWithTheBridge() = runBlocking {
+        val started = CountDownLatch(1)
+        SocketFixture { socket, _ ->
+            started.countDown()
+            socket.getInputStream().read()
+        }.use { server ->
+            val client = OkHttpClient.Builder().build()
+            client.dispatcher.maxRequestsPerHost = 1
+            val api = BridgeApi(server.url, "test-only-token", client)
+            val paging = launch(Dispatchers.IO) { runCatching { api.taskDetail("t", "older") } }
+            try {
+                assertTrue(started.await(2, TimeUnit.SECONDS))
+                assertEquals(0, client.dispatcher.runningCallsCount())
+                api.close()
+                assertEquals(true, withTimeoutOrNull(1_000) { paging.join(); true })
+            } finally {
+                paging.cancelAndJoin()
+                api.close()
+            }
+        }
+    }
+
+    @Test
+    fun slowHistoryPageOutlivesOrdinaryRequestTimeouts() = runBlocking {
+        SocketFixture { socket, _ ->
+            Thread.sleep(250)
+            val body = """{"task":{"threadId":"t","title":"T","status":"idle","revision":1}}"""
+            socket.getOutputStream().write(
+                ("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray(),
+            )
+        }.use { server ->
+            val client = OkHttpClient.Builder()
+                .callTimeout(100, TimeUnit.MILLISECONDS)
+                .readTimeout(75, TimeUnit.MILLISECONDS)
+                .build()
+            val api = BridgeApi(server.url, "test-only-token", client)
+            try {
+                assertEquals("t", api.taskDetail("t", "older").threadId)
+            } finally {
+                api.close()
+            }
+        }
+    }
+
+    @Test
     fun unauthorizedHttpResponseKeepsItsStatusCode() = runBlocking {
         SocketFixture { socket, _ ->
             socket.getOutputStream().apply {

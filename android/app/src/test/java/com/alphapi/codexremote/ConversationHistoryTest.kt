@@ -2,9 +2,82 @@ package com.alphapi.codexremote
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
 class ConversationHistoryTest {
+    @Test
+    fun aRefreshedWindowFillsGapsBeforeTheSharedReply() {
+        val loaded = detail(listOf(item("old", "first"), item("last", "draft")), "oldest", true)
+        val latest = detail(listOf(item("middle", "step"), item("last", "final")), "newer", true)
+        val merged = mergeLatestHistory(loaded, latest)
+        assertEquals(listOf("old", "middle", "last"), merged.items.map { it.id })
+        assertEquals("oldest", merged.historyCursor)
+    }
+
+    @Test
+    fun singlePageStopsBeforeTheNextCursorAndLoadAllStopsOnStaleSelection() = runTest {
+        val requests = mutableListOf<String>()
+        val fetch: suspend (String) -> TaskDetailDto = { cursor ->
+            requests.add(cursor)
+            detail(listOf(item(cursor, "old")), "$cursor+", true)
+        }
+        loadHistoryPages("thread", "a", false, fetch) { _, _, _ -> true }
+        assertEquals(listOf("a"), requests)
+        loadHistoryPages("thread", "b", true, fetch) { _, _, page -> page < 2 }
+        assertEquals(listOf("a", "b", "b+"), requests)
+    }
+
+    @Test
+    fun aStalledCursorDoesNotCommitOrLoop() = runTest {
+        var applied = false
+        val failure = runCatching {
+            loadHistoryPages("thread", "a", true, { detail(emptyList(), "a", true) }) { _, _, _ ->
+                applied = true
+                false
+            }
+        }
+        assertFalse(applied)
+        assertEquals(true, failure.isFailure)
+    }
+
+    @Test
+    fun prependingReusesUnaffectedTurnsAndRebuildsSplitTurns() {
+        val presenter = ConversationPresenter()
+        val initial = listOf(item("anchor", "first"), item("reply", "end").copy(turnId = "second"))
+        val before = presenter.present(initial)
+        val after = presenter.present(listOf(item("old", "early")) + initial)
+        assertEquals(3, after.size)
+        org.junit.Assert.assertSame(before.last(), after.last())
+    }
+
+    @Test
+    fun followRestoresPagingAndOrderAfterAnIncompleteLiveSnapshot() {
+        val partial = detail(listOf(item("last", "draft")), null, false)
+        val full = detail(listOf(item("old", "first"), item("last", "final")), "cursor", true)
+        assertEquals(full, mergeLatestHistory(partial, full))
+        assertEquals(full, mergeLatestHistory(partial.copy(items = emptyList()), full))
+    }
+
+    @Test
+    fun olderPageCannotAdvanceTheLiveRevisionOrReplaceLiveText() {
+        val live = detail(listOf(item("anchor", "new")), "cursor", true)
+        val older = detail(listOf(item("old", "first"), item("anchor", "stale")), null, false)
+            .copy(revision = 8)
+        val merged = mergeOlderHistory(live, older)
+        assertEquals(live.revision, merged.revision)
+        assertEquals("new", merged.items.last().text)
+    }
+
+    @Test
+    fun unchangedLiveTailReusesTheLoadedTranscript() {
+        val tail = detail(listOf(item("last", "final")), "tail", true)
+        val loaded = tail.copy(items = listOf(item("old", "first")) + tail.items, historyCursor = "older")
+        val merged = mergeLatestHistory(loaded, tail)
+        org.junit.Assert.assertSame(loaded.items, merged.items)
+        assertEquals("older", merged.historyCursor)
+    }
+
     @Test
     fun automaticallyLoadsOnlyTwoDistinctHistoryCursors() {
         assertEquals(true, canAutomaticallyLoadHistory(0, null, "cursor-1"))

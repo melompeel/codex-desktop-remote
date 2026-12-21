@@ -39,6 +39,19 @@ class ConnectionStatusGraceTest {
     }
 
     @Test
+    fun repeatedFailuresDoNotHideARealDisconnect() = runTest {
+        val states = mutableListOf<Boolean>()
+        val grace = ConnectionStatusGrace(this, 4_000) { states += it }
+        grace.connected()
+        grace.disconnected()
+        advanceTimeBy(3_000)
+        grace.disconnected()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(true, false), states)
+    }
+
+    @Test
     fun authorizationFailureBypassesTheGracePeriod() = runTest {
         val states = mutableListOf<Boolean>()
         val grace = ConnectionStatusGrace(this, 4_000) { states += it }
