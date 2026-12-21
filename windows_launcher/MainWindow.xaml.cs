@@ -665,6 +665,12 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("windows-update-asset-selection-smoke-failed");
         if (PhoneWeb.Qr("https://example.ts.net:10443/").PixelWidth < 100)
             throw new InvalidOperationException("phone-qr-smoke-failed");
+        var command = PhoneWeb.TailscaleStartInfo("tailscale.exe", "status", "--json");
+        var sample = "{\"DisplayName\":\"测试\"\n}"u8;
+        var decoded = command.StandardOutputEncoding?.GetString(sample) ?? "{}";
+        using var parsed = System.Text.Json.JsonDocument.Parse(decoded);
+        if (parsed.RootElement.GetProperty("DisplayName").GetString() != "测试")
+            throw new InvalidOperationException("phone-utf8-smoke-failed");
         var device = new DeviceInfo(
             "smoke-device", "Smoke Android", "android", DateTimeOffset.Now.ToUnixTimeMilliseconds());
         var run = new System.Windows.Documents.Run { DataContext = device };

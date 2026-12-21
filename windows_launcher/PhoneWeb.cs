@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
 using QRCoder;
@@ -13,7 +14,7 @@ internal static class PhoneWeb
 
     internal static async Task<string> EnableAsync()
     {
-        using var status = JsonDocument.Parse(await RunAsync("status", "--json"));
+        using var status = JsonDocument.Parse(await RunAsync("status", "--json", "--peers=false"));
         var root = status.RootElement;
         if (root.GetProperty("BackendState").GetString() != "Running")
             throw new InvalidOperationException("请先在电脑上连接 Tailscale。");
@@ -53,16 +54,23 @@ internal static class PhoneWeb
         throw new InvalidOperationException("Tailscale 端口 10443 已有其他服务，未覆盖原配置。");
     }
 
+    internal static ProcessStartInfo TailscaleStartInfo(string exe, params string[] args)
+    {
+        var info = new ProcessStartInfo(exe) {
+            UseShellExecute = false, CreateNoWindow = true,
+            // Tailscale emits UTF-8 even when a Windows GUI process defaults to GBK.
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
+        };
+        foreach (var arg in args) info.ArgumentList.Add(arg);
+        return info;
+    }
+
     private static async Task<string> RunAsync(params string[] args)
     {
         var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
         if (!File.Exists(exe)) throw new InvalidOperationException("请在电脑上安装并登录 Tailscale。");
-        var info = new ProcessStartInfo(exe) {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
-        };
-        foreach (var arg in args) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("无法运行 Tailscale。");
+        using var process = Process.Start(TailscaleStartInfo(exe, args)) ?? throw new InvalidOperationException("无法运行 Tailscale。");
         process.StandardInput.Close();
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
