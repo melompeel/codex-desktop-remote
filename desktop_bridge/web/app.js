@@ -1,4 +1,5 @@
 import { api, pair, restore, forget, upload } from "./api.js";
+import { readLatest } from "./history.js";
 import { $, action, button, node, notice, report, sheet, timeline, clearMedia, approvalDialog } from "./view.js";
 
 const host = location.hostname.split(".")[0];
@@ -94,14 +95,24 @@ function renderHistory(c, prepend = false) {
   else if (follow) box.scrollTop = box.scrollHeight;
 }
 
-async function detail(c) {
+async function detail(c, sync = false) {
+  if (c.loadingHistory) return c.loadingHistory;
+  const load = loadDetail(c, sync);
+  if (!sync) return load;
+  c.loadingHistory = load;
+  try { await load; }
+  finally { c.loadingHistory = null; }
+}
+
+async function loadDetail(c, sync) {
   const request = ++c.request;
-  const [{ task }, queue] = await Promise.all([
-    api(c.path + "?historyLimit=50"),
+  const [{ task, incomplete }, queue] = await Promise.all([
+    readLatest(api, c.path, sync),
     capabilities.queue ? api(c.path + "/queue").then(r => r.queue).catch(() => null) : null,
   ]);
   if (current !== c || c.request !== request) return;
-  const changed = !c.loaded || task.revision !== c.task.revision || task.items.length !== c.task.items.length;
+  if (incomplete) notice("历史同步未完成，点右上角刷新重试。");
+  const changed = sync || !c.loaded || task.revision !== c.task.revision || task.items.length !== c.task.items.length;
   if (!c.older.length) c.cursor = task.historyCursor;
   else if (changed) {
     // Preserve rows that moved out of the latest page while following a long turn.
@@ -128,7 +139,7 @@ async function openTask(task) {
   $("message").value = draft.text;
   $("history").replaceChildren(node("p", "正在载入对话…", "empty"));
   controls(c);
-  await detail(c);
+  await detail(c, true);
   if (current !== c || c.ready) return;
   notice("正在请求电脑载入对话…");
   try {
@@ -136,7 +147,7 @@ async function openTask(task) {
     if (current !== c) return;
     c.ready = true;
     notice();
-    await detail(c);
+    await detail(c, true);
   } catch {
     if (current === c && !c.ready) notice("历史任务暂时只读，请在电脑打开该任务后刷新。");
   }
@@ -156,7 +167,7 @@ async function home(showPending = false) {
   await refresh();
 }
 
-async function refresh() {
+async function refresh(syncHistory = false) {
   const version = generation;
   const c = current;
   const sync = Promise.all([
@@ -166,7 +177,7 @@ async function refresh() {
       if (!current && pending) renderHome();
       if (current) $("menu").classList.toggle("badge", !!approvals.length);
     }),
-    c ? detail(c) : pending ? null : loadTasks(false, true),
+    c ? detail(c, syncHistory) : pending ? null : loadTasks(false, true),
   ]);
   syncing = sync;
   try {
@@ -186,7 +197,9 @@ async function poll() {
     const age = Date.now() - lastSync;
     if (age > 15000 || (key !== lastPulse && (current || pending || age > 4000))) {
       if (!lastPulse || age > 15000) capabilities = (await api("/capabilities")).capabilities;
-      await refresh();
+      const reconnect = !lastPulse || lastPulse.split(":")[0] !== pulse.ipc ||
+        Number(lastPulse.split(":")[1]) > pulse.sequence;
+      await refresh(reconnect);
       lastPulse = key;
     }
   } catch (error) {
@@ -370,7 +383,7 @@ $("close").onclick = () => $("sheet").close();
 $("attach").onclick = () => $("pick").click();
 action($("menu"), menu);
 action($("more"), () => loadTasks(true));
-action($("refresh"), refresh);
+action($("refresh"), () => refresh(true));
 action($("recent"), () => home());
 action($("pending"), () => home(true));
 action($("back"), () => home(pending));
@@ -384,6 +397,8 @@ action($("stop"), async () => {
   await refresh();
 });
 function resume() {
+  if (document.hidden) return;
+  lastPulse = null;
   lastSync = 0;
   void poll();
 }
