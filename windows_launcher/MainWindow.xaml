@@ -115,7 +115,7 @@
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="手机连接地址" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="Android 连接地址" FontSize="14" FontWeight="SemiBold" />
                                 <TextBlock Text="优先使用 Tailscale；同一网络下也可以使用局域网地址。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,3,0,0" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -145,6 +145,21 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <TextBlock x:Name="NoAddressText" Text="Bridge 启动后会自动列出当前电脑可用的 IP 和完整地址。" Foreground="{StaticResource MutedBrush}" Margin="0,5" />
+                        <DockPanel Margin="0,14,0,0">
+                            <Button x:Name="PhoneButton" DockPanel.Dock="Right" Content="iPhone 连接二维码" Click="Phone_Click" IsEnabled="False" />
+                            <StackPanel>
+                                <TextBlock Text="iPhone · Safari" FontSize="14" FontWeight="SemiBold" />
+                                <TextBlock Text="点击启用 Tailscale 私有 HTTPS，用相机扫码后添加到主屏幕。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DockPanel>
+                        <StackPanel x:Name="PhonePanel" Visibility="Collapsed" HorizontalAlignment="Center">
+                            <Image x:Name="PhoneQr" Width="184" Height="184" RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="PhoneUrl" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="440" />
+                                <Button x:Name="CopyPhoneUrl" Content="复制" Click="CopyAddress_Click" Margin="10,0,0,0" />
+                            </StackPanel>
+                            <TextBlock Text="请从主屏幕打开，再输入上方的六位配对码。" TextAlignment="Center" Margin="0,8,0,0" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 

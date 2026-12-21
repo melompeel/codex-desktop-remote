@@ -1,0 +1,96 @@
+* { box-sizing: border-box }
+:root {
+  color-scheme: light dark;
+  --bg: #f7f8fa; --panel: #fff; --ink: #1b242c; --muted: #64707e; --line: #dde3ea;
+  --accent: #066356; --tint: #e2f2ef; --warn: #ac3d29;
+  font: 16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color: var(--ink); background: var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #141719; --panel: #202427; --ink: #edf2f2; --muted: #a4afb9; --line: #373f42; --accent: #78ddc4; --tint: #163d36; --warn: #ffa491 }
+}
+[hidden] { display: none !important }
+body,h1,h2,p { margin: 0 }
+body { overflow-wrap: anywhere }
+h1,h2 { font-size: 19px; line-height: 1.35 }
+small,.host,aside { color: var(--muted); font-size: 13px }
+button,select,input,textarea {
+  font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line);
+  padding: 9px 13px; border-radius: 12px; min-height: 44px; min-width: 0; max-width: 100%;
+}
+button { cursor: pointer; touch-action: manipulation; font-size: 15px; font-weight: 550 }
+button:active { opacity: .7 }
+button:disabled { opacity: .45; cursor: default }
+button.primary { background: var(--accent); color: var(--panel); border: none }
+button.icon { background: transparent; border: 0; font-size: 22px; padding: 0; min-width: 42px }
+#back { font-size: 35px }
+#menu { font-size: 16px; letter-spacing: 1px; position: relative }
+#menu.badge::after { content: ""; position: absolute; top: 5px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn) }
+#pair { min-height: 95vh; min-height: 95dvh; display: grid; place-items: center; padding: 32px 24px }
+#pairForm { width: min(100%,360px); text-align: center }
+#pairForm img { border-radius: 18px }
+#pairForm h1 { margin: 10px 0 5px; font-size: 27px; letter-spacing: -.7px }
+#pairForm label { margin-top: 40px; font-size: 15px }
+#code { text-align: center; font-size: 27px; letter-spacing: .3em; font-weight: 550; padding-left: .75em; margin: 10px 0 14px }
+#pairForm button { width: 100%; height: 50px; font-size: 17px }
+aside { text-align: left; padding: 16px 18px; border-radius: 16px; background: var(--panel); margin-top: 30px }
+aside b { color: var(--ink); font-size: 15px }
+aside p { margin-top: 6px }
+@media (display-mode: standalone) { #install { display: none } }
+#remote, #chat { display: flex; flex-direction: column; min-height: 0 }
+#remote {
+  height: 100vh; height: 100dvh; max-width: 760px; margin: auto;
+  padding: env(safe-area-inset-top) max(14px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));
+}
+header,nav,.actions,#search { display: flex; align-items: center; gap: 7px }
+header { padding: 12px 0; flex-shrink: 0 }
+.grow,#query { flex: 1; min-width: 0 }
+#title,#status,#settings { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#status { display: block }
+#status.online,.selected,a,summary { color: var(--accent) }
+#status.online::before { content: "● "; font-size: 10px }
+#home,#history { overflow-y: auto; overscroll-behavior: contain; flex: 1 }
+nav { margin-bottom: 12px }
+nav button:not(.primary) { background: transparent; border: 0 }
+nav .selected { background: var(--tint) !important }
+#new,#send { margin-left: auto }
+#list { margin: 12px 0 }
+.row { display: block; width: 100%; background: var(--panel); margin-bottom: 8px; border-radius: 16px; text-align: left; padding: 14px 15px; border: 1px solid var(--line) }
+.row strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 16px; font-weight: 600 }
+.row small { display: block; margin-top: 6px; font-weight: 400 }
+.row.active { border-left: 4px solid var(--accent) }
+#more { width: 100% }
+#chat { flex: 1 }
+#history { padding: 5px 0 14px }
+article { margin: 12px 0; font-size: 16px }
+article.user { width: fit-content; max-width: 91%; margin-left: auto; background: var(--tint); padding: 10px 14px; border-radius: 17px 17px 4px 17px; white-space: pre-wrap }
+article p,article ul,article ol,article pre,details { margin: 8px 0 }
+article img { max-width: 100%; max-height: 420px; border-radius: 12px; display: block }
+article h1,article h2,article h3 { font-size: 17px; margin: 12px 0 4px }
+ol,ul { padding-left: 1.5em }
+pre,code { background: var(--panel); font: 14px/1.55 ui-monospace,monospace }
+pre { overflow: auto; padding: 12px; border-radius: 10px; white-space: pre-wrap; max-height: 48vh }
+article pre { white-space: pre }
+table { display: block; overflow: auto; border-collapse: collapse }
+td,th { padding: 6px; border: 1px solid var(--line); min-width: 80px }
+summary { font-size: 14px; cursor: pointer; padding: 6px 0 }
+#composer { border-radius: 20px; background: var(--panel); padding: 8px; border: 1px solid var(--line) }
+#message { border: none; resize: none; display: block; padding: 5px 8px; outline: none }
+.actions { gap: 3px }
+.actions button { font-size: 14px; padding: 7px 9px; flex-shrink: 0 }
+.actions #attach { font-size: 22px; min-width: 36px; padding: 0 }
+#settings { flex-shrink: 1; border: none; color: var(--muted) }
+#queue,#files { max-height: 105px; overflow: auto }
+#queue button,#files button { max-width: 100%; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+input,select,textarea,label { width: 100%; display: block }
+label { margin-top: 12px; margin-bottom: 5px; font-weight: 550 }
+dialog { width: min(94%,600px); max-height: 85dvh; border: none; border-radius: 20px; padding: 4px 18px 20px; color: inherit; background: var(--bg) }
+dialog::backdrop { background: #10182266 }
+dialog header { position: sticky; top: 0; background: var(--bg) }
+dialog button:not(.icon) { width: 100%; margin-top: 10px }
+dialog button.selected { background: var(--tint); border-color: var(--accent) }
+dialog p { white-space: pre-wrap }
+.danger,[role=alert],#notice { color: var(--warn) }
+[role=alert]:not(:empty),#notice { font-size: 14px; padding: 9px 0 }
+#notice { max-height: 15vh; overflow: auto }
+.empty { padding: 36px 0; text-align: center; color: var(--muted) }

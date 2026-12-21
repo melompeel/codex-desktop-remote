@@ -1,3 +1,4 @@
+import { registerWebAssets } from "./web.js";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 
@@ -50,6 +51,8 @@ export type BridgeAppDependencies = {
 };
 
 export type BridgeAppOptions = {
+  web?: boolean;
+  authenticator?: RequestAuthenticator;
   webSocketHeartbeatIntervalMs?: number;
   webSocketMaxBufferedBytes?: number;
 };
@@ -63,8 +66,13 @@ export function createBridgeApp(
   dependencies: BridgeAppDependencies,
   options: BridgeAppOptions = {},
 ) {
-  const app = Fastify({ logger: false, bodyLimit: MAX_ATTACHMENT_BYTES });
-  const authenticator = new RequestAuthenticator();
+  const app = Fastify({
+    logger: false,
+    bodyLimit: MAX_ATTACHMENT_BYTES,
+    // Tailscale Serve keeps proxy connections open across requests.
+    forceCloseConnections: options.web ? true : "idle",
+  });
+  const authenticator = options.authenticator ?? new RequestAuthenticator();
   const voiceSessions = dependencies.voiceSessions ?? new VoiceSessionStore();
   const webSocketHeartbeatIntervalMs = positiveIntegerOption(
     options.webSocketHeartbeatIntervalMs,
@@ -77,7 +85,7 @@ export function createBridgeApp(
     "invalid-websocket-buffer-limit",
   );
 
-  app.register(websocket);
+  if (!options.web) app.register(websocket);
   app.addContentTypeParser(
     "application/json",
     { parseAs: "buffer" },
@@ -125,9 +133,23 @@ export function createBridgeApp(
     },
   );
 
+  if (options.web) {
+    registerWebAssets(app);
+    app.addHook("onSend", async (_request, reply, payload) => {
+      reply.header("Cache-Control", "no-store");
+      return payload;
+    });
+  }
   app.addHook("preHandler", async (request, reply) => {
-    if (request.url.startsWith("/v1/local/")) {
-      if (!isLoopbackAddress(request.socket.remoteAddress)) {
+    const route = request.routeOptions.url;
+    if (options.web) {
+      if (request.headers["sec-fetch-site"] === "cross-site" && request.method !== "GET") {
+        return reply.code(403).send({ error: "cross-site-request" });
+      }
+      if (route && !route.startsWith("/v1/")) return;
+    }
+    if (route?.startsWith("/v1/local/")) {
+      if (options.web || request.headers.origin || request.headers["x-forwarded-for"] || !isLoopbackAddress(request.socket.remoteAddress)) {
         await reply.code(403).send({ error: "local-access-only" });
         return reply;
       }
@@ -175,6 +197,7 @@ export function createBridgeApp(
     const explicitStatus = (error as Error & { statusCode?: number }).statusCode;
     const status = explicitStatus && explicitStatus >= 400
       ? explicitStatus
+      : message === "pairing-retry-later" ? 429
       : message.includes("not-found") ? 404
       : message.includes("too-large") ? 413
       : message.includes("unsupported-attachment-media-type") ? 415
@@ -198,49 +221,59 @@ export function createBridgeApp(
     asr: dependencies.asrStatus(),
   }));
 
-  app.get("/v1/local/status", async () => ({
-    bridge: dependencies.localStatus?.() ?? {},
-    ipc: dependencies.ipcStatus(),
-    compatibility: dependencies.controller.compatibility,
-    asr: dependencies.asrStatus(),
-    pairing: {
-      code: dependencies.pairing.currentCode,
-      expiresAt: dependencies.pairing.codeExpiresAt,
-    },
-    devices: dependencies.registry.list().map(({ deviceId, name, kind, createdAt }) => ({
-      deviceId,
-      name,
-      kind,
-      createdAt,
-    })),
-  }));
+  if (options.web) {
+    // Browsers cannot set signature headers on a WebSocket handshake.
+    app.get("/v1/pulse", async () => ({
+      sequence: dependencies.store.latestSequence,
+      ipc: dependencies.ipcStatus(),
+    }));
+  } else registerLocalRoutes();
 
-  app.post("/v1/local/pairing/rotate", async () => ({
-    pairing: dependencies.pairing.rotate(),
-  }));
+  function registerLocalRoutes() {
+    app.get("/v1/local/status", async () => ({
+      bridge: dependencies.localStatus?.() ?? {},
+      ipc: dependencies.ipcStatus(),
+      compatibility: dependencies.controller.compatibility,
+      asr: dependencies.asrStatus(),
+      pairing: {
+        code: dependencies.pairing.currentCode,
+        expiresAt: dependencies.pairing.codeExpiresAt,
+      },
+      devices: dependencies.registry.list().map(({ deviceId, name, kind, createdAt }) => ({
+        deviceId,
+        name,
+        kind,
+        createdAt,
+      })),
+    }));
 
-  app.delete("/v1/local/devices/:deviceId", async (request, reply) => {
-    const deviceId = routeParam(request, "deviceId");
-    const existing = dependencies.registry.list().find((device) => device.deviceId === deviceId);
-    if (!existing) return reply.code(404).send({ error: "device-not-found" });
-    await dependencies.registry.revoke(deviceId);
-    return { ok: true };
-  });
+    app.post("/v1/local/pairing/rotate", async () => ({
+      pairing: dependencies.pairing.rotate(),
+    }));
 
-  app.post("/v1/local/desktop/open", async (request, reply) => {
-    if (request.headers.origin) return reply.code(403).send({ error: "local-access-only" });
-    if (!dependencies.openDesktop) return reply.code(503).send({ error: "desktop-launch-unavailable" });
-    await dependencies.openDesktop();
-    return reply.code(202).send({ ok: true });
-  });
+    app.delete("/v1/local/devices/:deviceId", async (request, reply) => {
+      const deviceId = routeParam(request, "deviceId");
+      const existing = dependencies.registry.list().find((device) => device.deviceId === deviceId);
+      if (!existing) return reply.code(404).send({ error: "device-not-found" });
+      await dependencies.registry.revoke(deviceId);
+      return { ok: true };
+    });
 
-  app.post("/v1/local/shutdown", async (_request, reply) => {
-    if (!dependencies.requestShutdown) {
-      return reply.code(503).send({ error: "shutdown-unavailable" });
-    }
-    setImmediate(dependencies.requestShutdown);
-    return reply.code(202).send({ ok: true });
-  });
+    app.post("/v1/local/desktop/open", async (request, reply) => {
+      if (request.headers.origin) return reply.code(403).send({ error: "local-access-only" });
+      if (!dependencies.openDesktop) return reply.code(503).send({ error: "desktop-launch-unavailable" });
+      await dependencies.openDesktop();
+      return reply.code(202).send({ ok: true });
+    });
+
+    app.post("/v1/local/shutdown", async (_request, reply) => {
+      if (!dependencies.requestShutdown) {
+        return reply.code(503).send({ error: "shutdown-unavailable" });
+      }
+      setImmediate(dependencies.requestShutdown);
+      return reply.code(202).send({ ok: true });
+    });
+  }
 
   app.get("/v1/capabilities", async () => ({
     capabilities: {
@@ -265,7 +298,7 @@ export function createBridgeApp(
     const code = readString(body?.code);
     const name = readString(body?.name);
     const kind = body?.kind;
-    if (!code || !name || (kind !== "android" && kind !== "ones")) {
+    if (!code || !name || (kind !== "android" && kind !== "ones" && kind !== "web")) {
       return reply.code(400).send({ error: "invalid-pairing-request" });
     }
     const credential = await dependencies.pairing.pair({ code, name, kind });
@@ -449,7 +482,7 @@ export function createBridgeApp(
     };
   });
 
-  app.register(async (streamScope) => {
+  if (!options.web) app.register(async (streamScope) => {
     streamScope.get("/v1/stream", { websocket: true }, (socket) => {
       manageEventStream(
         socket,

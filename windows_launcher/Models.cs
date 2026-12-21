@@ -18,7 +18,8 @@ public sealed record BridgeRuntimeInfo(
     [property: JsonPropertyName("runtimeVersion")] string? RuntimeVersion,
     [property: JsonPropertyName("desktopTransport")] string? DesktopTransport,
     [property: JsonPropertyName("desktopSandboxSetup")] string? DesktopSandboxSetup,
-    [property: JsonPropertyName("addresses")] IReadOnlyList<BridgeAddress>? Addresses);
+    [property: JsonPropertyName("addresses")] IReadOnlyList<BridgeAddress>? Addresses,
+    [property: JsonPropertyName("webPort")] int? WebPort = null);
 
 public sealed record BridgeAddress(
     [property: JsonPropertyName("address")] string Address,
@@ -38,7 +39,7 @@ public sealed record DeviceInfo(
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("createdAt")] long CreatedAt)
 {
-    public string KindLabel => Kind == "android" ? "Android" : Kind;
+    public string KindLabel => Kind switch { "android" => "Android", "web" => "iPhone / Web", _ => Kind };
     public string AuthorizedAtLabel => DateTimeOffset.FromUnixTimeMilliseconds(CreatedAt)
         .ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 }

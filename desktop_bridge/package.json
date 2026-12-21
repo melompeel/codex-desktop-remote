@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-web.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
-    "dev": "tsx watch src/index.ts",
+    "dev": "node scripts/build-web.mjs && tsx watch src/index.ts",
     "start": "node dist/index.js",
     "smoke:voice": "node scripts/smoke-voice.mjs",
     "test": "vitest run",
@@ -19,6 +19,8 @@
   "devDependencies": {
     "@types/node": "^22.18.0",
     "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2",
+    "markdown-it": "^14.1.1",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"

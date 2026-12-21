@@ -92,6 +92,36 @@ describe("Bridge HTTP API", () => {
     expect(shutdown).toHaveBeenCalledOnce();
   });
 
+  it("isolates the iPhone listener even behind a loopback proxy", async () => {
+    const { app, store } = setup(undefined, undefined, undefined, undefined, undefined, { web: true });
+    const paired = await app.inject({
+      method: "POST", url: "/v1/pair", payload: { kind: "web", code: "654321", name: "iPhone" },
+    });
+    expect(paired.statusCode).toBe(201);
+    expect(paired.headers["cache-control"]).toBe("no-store");
+    const { token } = paired.json();
+    for (const [method, url] of [
+      ["GET", "/v1/local/status"], ["POST", "/v1/local/pairing/rotate"],
+      ["POST", "/v1/local/shutdown"], ["POST", "/v1/local/desktop/open"],
+      ["DELETE", "/v1/local/devices/1"],
+    ] as const) {
+      const response = await app.inject({
+        method, url, remoteAddress: "127.0.0.1",
+        headers: signedHeaders(token, method, url, "", url),
+      });
+      expect(response.statusCode).toBe(404);
+      expect(response.body).not.toContain("pairingCode");
+    }
+    const url = "/v1/pulse";
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    store.appendEvent("task.updated", { private: "not-in-pulse" });
+    const headers = signedHeaders(token, "GET", url, "", "pulse");
+    expect((await app.inject({ url, headers })).json()).toEqual({ sequence: 1, ipc: "connected" });
+    expect((await app.inject({ url, headers })).statusCode).toBe(409);
+    expect((await app.inject({ url: "/v1/tasks" })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/v1/pair", method: "POST", headers: { "sec-fetch-site": "cross-site" } })).statusCode).toBe(403);
+  });
+
   it("pairs a device and requires a fresh HMAC signature", async () => {
     const { app } = setup();
     const paired = await app.inject({
@@ -1103,6 +1133,7 @@ appOptions: TestBridgeAppOptions = {}) {
 }
 
 type TestBridgeAppOptions = {
+  web?: boolean;
   webSocketHeartbeatIntervalMs?: number;
   webSocketMaxBufferedBytes?: number;
   requestShutdown?: () => void;

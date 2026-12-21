@@ -1,4 +1,4 @@
-# Android Bridge API Contract
+# Mobile Bridge API Contract
 
 This document describes the additive `v1` contract used by the Android client. Existing
 clients may continue to omit the new message fields and use `delivery: "auto"`.
@@ -17,10 +17,23 @@ The HMAC input is `METHOD`, the exact path including its encoded query string, t
 request ID, and the SHA-256 hash of the raw body, joined with line feeds. Query order and
 percent encoding must be identical in the request and signature input.
 
+## iPhone web client
+
+The manager can enable private Tailscale Serve on HTTPS port 10443 to the
+separate loopback listener at 127.0.0.1:18766. This listener serves the bundled
+web assets and never registers manager routes. Pair with kind "web". The two
+listeners share the pairing code, registry, replay protection and a limit of
+ten incorrect codes per minute. Rotating the code resets that limit.
+
+The web client signs HTTP calls using Web Crypto. Signed GET /v1/pulse
+returns the latest event sequence and the desktop connection state. Refresh
+the current view on changes and after resuming from the background.
+The service worker provides an offline navigation message only.
+
 ## Windows manager
 
-The Windows manager uses three endpoints that accept connections only when the real
-socket peer is `127.0.0.1` or `::1`; proxy headers are ignored:
+The Windows manager requires a loopback connection without an Origin or
+X-Forwarded-For header.
 
 - `GET /v1/local/status` returns the Bridge PID, listen host and port, Desktop/runtime
   versions, LAN and Tailscale addresses, IPC state, temporary pairing code, expiry, and

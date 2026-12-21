@@ -1,6 +1,20 @@
-# Codex Desktop Remote for Android
+# Codex Desktop Remote · Android 和 iPhone
 
-这是一个适用于 Windows ChatGPT/Codex Desktop 的 Android 远程控制器。
+在手机上远程操作 Windows 上的 ChatGPT/Codex Desktop。Android 使用 APK，iPhone 使用随 Windows 管理器打包的 Safari 网页应用（PWA）。两者共用电脑上的 Bridge，无需另租服务器。
+
+## iPhone 快速连接
+
+1. 在电脑和 iPhone 上登录同一个 Tailscale 网络，确保管理员已允许 MagicDNS、HTTPS 证书和 Serve。
+2. 打开 Windows 版 `CodexRemoteManager.exe`，点击「iPhone 连接二维码」。首次申请 HTTPS 证书可能需要等待。二维码仅含这台电脑的私有 HTTPS 地址。
+3. iPhone 用相机扫码，在 Safari 中点「分享」→「添加到主屏幕」。若有「作为网页 App 打开」选项，请开启。
+4. 从主屏幕打开 Codex Remote，再输入电脑上的六位配对码。Safari 和主屏幕可能分别保存授权。配对码过期后，点击管理器的「换一个配对码」。
+5. 每台电脑有自己的地址和授权。使用多台电脑时，分别添加主屏幕图标。可在手机「更多」中解除配对，或从管理器的「已授权设备」中删除。
+
+网页支持任务搜索、历史记录、模型设置、新建对话、补充消息、停止、附件、查看代码差异、审批和回答问题。排队取决于桌面连接方式，App Server 模式下不可用。前台自动刷新，回到前台会重新同步。iOS 锁屏或切到后台时不保证刷新，当前版本没有系统推送。升级 Windows 包后重新打开网页即可。电脑需保持运行，Tailscale 需在线。
+
+**连接排查**  请使用管理器给出的 HTTPS 地址。Tailscale Serve 仅向私有网络开放 10443，转发到电脑的 `127.0.0.1:18766`。此入口不提供管理 API。请勿转发 Android 的 8766 端口或启用 Funnel。若按钮不可用，请检查 Bridge 是否运行及 18766 端口是否被占用。停用此入口可执行 `tailscale serve --https=10443 off`。HTTPS 证书签发会将机器域名记入公开的证书透明度日志。
+
+## Android 使用说明
 
 > 本项目与 OpenAI 无关联，也不是官方产品。它依赖 Codex Desktop 的私有本地 IPC；桌面版升级后可能需要更新协议适配。
 
@@ -53,7 +67,7 @@ CodexRemoteManager.exe
 关闭管理器窗口后默认缩到系统托盘，Bridge 会继续运行，手机不会断开。现有脚本仍保留给开发和故障排查使用，普通使用不再需要 PowerShell、CMD 或单独安装 Node.js。
 管理器会每 2 秒检查 Bridge；连续两次无响应时自动重新启动，恢复失败则等待 15 秒后重试。手动点击“停止”会暂停自动恢复。
 
-## 三、安装手机 App
+## 三、安装 Android App
 
 把下面的 APK 发送到手机并安装：
 

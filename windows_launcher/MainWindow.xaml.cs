@@ -194,6 +194,8 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = running && !_busy;
         RestartButton.IsEnabled = running && !_busy;
         PortTextBox.IsEnabled = !running && !_busy;
+        PhoneButton.IsEnabled = status?.Bridge.WebPort == 18766 && !_enablingPhone;
+        if (status?.Bridge.WebPort != 18766) PhonePanel.Visibility = Visibility.Collapsed;
         UpdateCountdown();
     }
 
@@ -306,6 +308,34 @@ public partial class MainWindow : Window
     {
         if (_status is null) return;
         if (TryCopyToClipboard(_status.Pairing.Code)) FooterText.Text = "配对码已复制";
+    }
+
+    private bool _enablingPhone;
+
+    private async void Phone_Click(object sender, RoutedEventArgs e)
+    {
+        _enablingPhone = true;
+        PhoneButton.IsEnabled = false;
+        PhonePanel.Visibility = Visibility.Collapsed;
+        try
+        {
+            var url = await PhoneWeb.EnableAsync();
+            if (_status?.Bridge.WebPort != 18766) return;
+            PhoneUrl.Text = url;
+            CopyPhoneUrl.Tag = url;
+            PhoneQr.Source = PhoneWeb.Qr(url);
+            PhonePanel.Visibility = Visibility.Visible;
+            PhonePanel.BringIntoView();
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, error.Message, "iPhone 连接", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _enablingPhone = false;
+            PhoneButton.IsEnabled = _status?.Bridge.WebPort == 18766;
+        }
     }
 
     private void CopyAddress_Click(object sender, RoutedEventArgs e)
@@ -633,6 +663,8 @@ public partial class MainWindow : Window
         ]);
         if (updateAsset?.Name != "CodexRemote-Windows-x64-v0.5.4.zip")
             throw new InvalidOperationException("windows-update-asset-selection-smoke-failed");
+        if (PhoneWeb.Qr("https://example.ts.net:10443/").PixelWidth < 100)
+            throw new InvalidOperationException("phone-qr-smoke-failed");
         var device = new DeviceInfo(
             "smoke-device", "Smoke Android", "android", DateTimeOffset.Now.ToUnixTimeMilliseconds());
         var run = new System.Windows.Documents.Run { DataContext = device };

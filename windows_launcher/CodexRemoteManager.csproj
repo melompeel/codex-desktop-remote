@@ -10,10 +10,11 @@
     <RootNamespace>CodexRemoteManager</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.6.8</Version>
+    <Version>0.7.0</Version>
     <DefaultItemExcludes>$(DefaultItemExcludes);desktop_dispatcher/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.7.0" />
     <Content Include="app.ico" CopyToOutputDirectory="PreserveNewest" />
     <Resource Include="..\android\artwork\app-icon.png" Link="Assets\app-icon.png" />
   </ItemGroup>

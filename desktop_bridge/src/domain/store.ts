@@ -290,6 +290,10 @@ export class BridgeStore {
     return structuredClone(event);
   }
 
+  get latestSequence(): number {
+    return this.nextSequence - 1;
+  }
+
   eventsAfter(cursor: number): BridgeEvent[] {
     return this.events
       .filter((event) => event.sequence > cursor)

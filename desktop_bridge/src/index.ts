@@ -16,7 +16,8 @@ import {
   openStdioAppServer,
 } from "./catalog/task-creator.js";
 import { BridgeStore } from "./domain/store.js";
-import { createBridgeApp } from "./http/app.js";
+import { RequestAuthenticator } from "./security/request-auth.js";
+import { createBridgeApp, type BridgeAppDependencies } from "./http/app.js";
 import {
   CodexIpcAdapter,
   CURRENT_DESKTOP_ADAPTER,
@@ -114,7 +115,8 @@ ipc.onError((error) => {
   console.error(`Codex IPC: ${error.message}`);
 });
 
-const app = createBridgeApp({
+let webPort: number | null = null;
+const dependencies: BridgeAppDependencies = {
   controller,
   store,
   registry,
@@ -126,6 +128,7 @@ const app = createBridgeApp({
   localStatus: () => ({
     host,
     port,
+    webPort,
     pid: process.pid,
     startedAt,
     buildId,
@@ -141,7 +144,10 @@ const app = createBridgeApp({
   }),
   requestShutdown: () => requestShutdown(),
   openDesktop: () => shared.openDesktop(),
-});
+};
+const authenticator = new RequestAuthenticator();
+const app = createBridgeApp(dependencies, { authenticator });
+const web = createBridgeApp(dependencies, { authenticator, web: true });
 
 try {
   await shared.listen();
@@ -149,6 +155,13 @@ try {
   console.error("Could not start the loopback App Server listener.");
 }
 await app.listen({ host, port });
+try {
+  // Serve connects from loopback. Keep the manager API off this listener entirely.
+  await web.listen({ host: "127.0.0.1", port: 18766 });
+  webPort = 18766;
+} catch {
+  console.error("iPhone web listener unavailable on 127.0.0.1:18766.");
+}
 if (process.env.BRIDGE_DESKTOP_ENDPOINT_FILE) {
   await shared.publishNativeEndpoint(process.env.BRIDGE_DESKTOP_ENDPOINT_FILE).catch(() => {
     console.error("Could not publish the local Codex Desktop endpoint.");
@@ -163,6 +176,7 @@ const shutdown = async () => {
   ipc.dispose();
   catalog.dispose();
   await shared.close();
+  await web.close();
   await app.close();
   process.exit(0);
 };

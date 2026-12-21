@@ -37,7 +37,9 @@ describe("file device registry", () => {
     expect(persisted[0]?.deviceId).toBe("android-1");
     expect(persisted[0]?.tokenHash).not.toBe(credential.token);
 
+    const phone = await registry.issue("phone-1", "iPhone", "web");
     const reopened = await FileDeviceRegistry.open(filePath);
+    expect(reopened.findByToken(phone.token)?.kind).toBe("web");
     expect(reopened.findByToken(credential.token)?.deviceId).toBe("android-1");
 
     await reopened.revoke("android-1");
@@ -47,6 +49,15 @@ describe("file device registry", () => {
 });
 
 describe("pairing service", () => {
+  it("limits failed pairings across both listeners until rotation or cooldown", async () => {
+    const pairing = new PairingService(new MemoryDeviceRegistry(), "123456");
+    const input = { name: "Safari", kind: "web" as const, code: "000000" };
+    for (let i = 0; i < 10; i++) await expect(pairing.pair(input)).rejects.toThrow("pairing-code-invalid");
+    await expect(pairing.pair({ ...input, kind: "android", code: "123456" })).rejects.toThrow("pairing-retry-later");
+    const { code } = pairing.rotate();
+    await expect(pairing.pair({ ...input, code })).resolves.toHaveProperty("deviceId");
+  });
+
   it("rotates the temporary code without revoking existing devices", async () => {
     let now = 1_000;
     const registry = new MemoryDeviceRegistry();

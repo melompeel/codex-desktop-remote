@@ -1,6 +1,15 @@
 Codex Remote Windows 管理器
 ==========================
 
+iPhone 快速连接
+---------------
+1. 手机与电脑接入同一个 Tailscale 网络，启用 MagicDNS、HTTPS 证书和 Serve。
+2. 点击「iPhone 连接二维码」，用相机扫码，Safari 分享 → 添加到主屏幕。
+3. 从主屏幕图标打开，输入管理器上方的六位配对码。首次申请证书可能需要等待。
+4. 电脑保持开机，管理器可最小化。网页在前台自动同步，锁屏无系统推送。
+5. 此入口仅用私有 HTTPS 10443 转发到 127.0.0.1:18766，请勿转发 8766 或启用 Funnel。
+6. 如需停用入口，在 PowerShell 运行 tailscale serve --https=10443 off。
+
 日常使用
 --------
 1. 双击 CodexRemoteManager.exe。

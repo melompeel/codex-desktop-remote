@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-export type DeviceKind = "android" | "ones";
+export type DeviceKind = "android" | "ones" | "web";
 
 export type DeviceRecord = {
   deviceId: string;
@@ -136,6 +136,7 @@ export class PairingService {
   private code: string;
   private expiresAt: number;
   private pairingInProgress = false;
+  private failures: number[] = [];
 
   constructor(
     private readonly registry: DeviceRegistry,
@@ -156,6 +157,7 @@ export class PairingService {
 
   rotate(): { code: string; expiresAt: number } {
     if (this.pairingInProgress) throw new Error("pairing-in-progress");
+    this.failures = [];
     this.code = generatePairingCode();
     this.expiresAt = this.now() + 10 * 60_000;
     return { code: this.code, expiresAt: this.expiresAt };
@@ -170,7 +172,14 @@ export class PairingService {
     this.pairingInProgress = true;
     try {
       if (this.now() >= this.expiresAt) throw new Error("pairing-code-expired");
-      if (input.code !== this.code) throw new Error("pairing-code-invalid");
+      const now = this.now();
+      this.failures = this.failures.filter(time => now - time < 60_000);
+      if (this.failures.length >= 10) throw new Error("pairing-retry-later");
+      if (input.code !== this.code) {
+        this.failures.push(now);
+        throw new Error("pairing-code-invalid");
+      }
+      this.failures = [];
       const credential = await this.registry.issue(
         randomUUID(),
         input.name,
@@ -199,7 +208,7 @@ function isDeviceRecord(value: unknown): value is DeviceRecord {
   return (
     typeof record.deviceId === "string" &&
     typeof record.name === "string" &&
-    (record.kind === "android" || record.kind === "ones") &&
+    (record.kind === "android" || record.kind === "ones" || record.kind === "web") &&
     typeof record.tokenHash === "string" &&
     typeof record.createdAt === "number"
   );

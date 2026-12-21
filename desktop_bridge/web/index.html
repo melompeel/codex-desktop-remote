@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f8fa">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Codex Remote</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main id="pair">
+    <form id="pairForm">
+      <img src="/icon.png" alt="" width="68" height="68">
+      <h1>Codex Remote</h1>
+      <p class="host"></p>
+      <label for="code">电脑端的六位配对码</label>
+      <input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code" placeholder="000000">
+      <button class="primary" type="submit">连接电脑</button>
+      <p id="pairError" role="alert"></p>
+      <aside id="install"><b>添加到主屏幕</b><p>在 Safari 中点「分享」→「添加到主屏幕」，再从图标打开并配对。Safari 与主屏幕可能需要分别授权。</p></aside>
+    </form>
+  </main>
+  <main id="remote" hidden>
+    <header>
+      <button id="back" class="icon" aria-label="返回任务" hidden>‹</button>
+      <div class="grow"><h1 id="title">Codex Remote</h1><small id="status" role="status">正在连接…</small></div>
+      <button id="refresh" class="icon" aria-label="刷新">↻</button>
+      <button id="menu" class="icon" aria-label="更多">•••</button>
+    </header>
+    <p id="notice" role="status" hidden></p>
+    <section id="home">
+      <nav><button id="recent" class="selected">任务</button><button id="pending">待处理</button><button id="new" class="primary">＋ 新建</button></nav>
+      <form id="search"><input type="search" id="query" placeholder="搜索任务" aria-label="搜索任务"><button>搜索</button></form>
+      <div id="list"></div>
+      <button id="more" hidden>加载更多</button>
+    </section>
+    <section id="chat" hidden>
+      <div id="history"></div>
+      <div id="queue"></div>
+      <form id="composer">
+        <div id="files"></div>
+        <textarea id="message" rows="2" placeholder="给 Codex 发送消息" aria-label="消息"></textarea>
+        <div class="actions">
+          <input type="file" id="pick" multiple hidden>
+          <button type="button" class="icon" id="attach" aria-label="添加附件">＋</button>
+          <button type="button" id="settings">模型</button>
+          <button type="button" class="danger" id="stop" hidden>停止</button>
+          <button type="button" id="enqueue" hidden>排队</button>
+          <button type="submit" class="primary" id="send">发送</button>
+        </div>
+      </form>
+    </section>
+  </main>
+  <dialog id="sheet">
+    <header><h2 class="grow" id="sheetTitle"></h2><button class="icon" id="close" aria-label="关闭">×</button></header>
+    <div id="content"></div>
+    <p id="sheetError" role="alert"></p>
+  </dialog>
+</body>
+</html>
