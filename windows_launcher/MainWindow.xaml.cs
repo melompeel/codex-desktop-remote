@@ -55,6 +55,7 @@ public partial class MainWindow : Window
         PortTextBox.Text = _settings.Port.ToString();
         CloseToTrayCheckBox.IsChecked = _settings.CloseToTray;
         AutostartCheckBox.IsChecked = AutostartService.IsEnabled();
+        ChatGptAutostartCheckBox.IsChecked = AutostartService.IsChatGptEnabled();
         AutoConnectDesktopCheckBox.IsChecked = _settings.AutoConnectDesktop;
         AddressItems.ItemsSource = _addresses;
         DeviceItems.ItemsSource = _devices;
@@ -522,6 +523,20 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ChatGptAutostart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var enabled = ChatGptAutostartCheckBox.IsChecked == true;
+        try { AutostartService.SetChatGptEnabled(enabled); }
+        catch (Exception error)
+        {
+            _initializing = true;
+            try { ChatGptAutostartCheckBox.IsChecked = !enabled; }
+            finally { _initializing = false; }
+            MessageBox.Show(this, error.Message, "ChatGPT 自动启动", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void CloseToTray_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
@@ -649,6 +664,26 @@ public partial class MainWindow : Window
 
     internal void RunDeviceListSmokeTest()
     {
+        if (ChatGptAutostartCheckBox.IsChecked != AutostartService.IsChatGptEnabled())
+            throw new InvalidOperationException("chatgpt-autostart-state-mismatch");
+        // Verify both directions without changing the user's actual login items.
+        var scratch = $@"Software\CodexDesktopRemote\StartupTest-{Guid.NewGuid():N}";
+        using (var testKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(scratch, true))
+        {
+            try
+            {
+                testKey.SetValue("CodexDesktopRemoteManager", "unchanged");
+                AutostartService.SetChatGptEnabled(testKey, true);
+                var loginCommand = testKey.GetValue("CodexRemoteOpenChatGPT") as string;
+                if (loginCommand == null || !loginCommand.EndsWith(@"explorer.exe"" shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("chatgpt-autostart-command-mismatch");
+                AutostartService.SetChatGptEnabled(testKey, false);
+                if (testKey.GetValue("CodexRemoteOpenChatGPT") != null ||
+                    testKey.GetValue("CodexDesktopRemoteManager") as string != "unchanged")
+                    throw new InvalidOperationException("chatgpt-autostart-disable-failed");
+            }
+            finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKey(scratch); }
+        }
         if (!ManagerVersionText.Text.StartsWith("v", StringComparison.Ordinal))
             throw new InvalidOperationException("manager-version-label-missing");
         if (!BridgeManager.RequiresBridgeRestart(null, VersionLabel) ||

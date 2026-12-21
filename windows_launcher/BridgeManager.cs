@@ -117,7 +117,7 @@ public sealed class BridgeManager : IDisposable
     public static void OpenCodexDesktop()
     {
         Process.Start(new ProcessStartInfo("explorer.exe",
-            "shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App") { UseShellExecute = true });
+            AutostartService.ChatGptTarget) { UseShellExecute = true });
     }
 
     internal async Task ConfigureDesktopLaunchAsync(bool autoConnect, CancellationToken cancellationToken = default)
