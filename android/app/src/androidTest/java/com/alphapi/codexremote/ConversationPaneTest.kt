@@ -99,6 +99,7 @@ class ConversationPaneTest {
         var requested = false
         var first by mutableStateOf(1)
         var loading by mutableStateOf(false)
+        var more by mutableStateOf(true)
         compose.setContent {
             MaterialTheme {
                 TaskConversationPane(
@@ -116,8 +117,8 @@ class ConversationPaneTest {
                                 text = "回复 $index",
                             )
                         },
-                        hasMoreHistory = true,
-                        historyCursor = "older-cursor-$first",
+                        hasMoreHistory = more,
+                        historyCursor = if (more) "older-cursor-$first" else null,
                     ),
                     canWrite = true,
                     draft = "",
@@ -160,6 +161,58 @@ class ConversationPaneTest {
         val after = anchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
         assertEquals("prepending 50 messages must preserve the visible row", before, after, 2f)
         compose.onAllNodesWithContentDescription("回复 80").assertCountEquals(0)
+
+        // Finish the second automatic page, then use the actual single-page button.
+        val timeline = compose.onNodeWithTag("conversationTimeline")
+        timeline.performScrollToIndex(0)
+        compose.waitUntil(3_000) { loading }
+        compose.runOnIdle {
+            first = -99
+            loading = false
+        }
+        timeline.performScrollToIndex(0)
+        val reading = compose.onNodeWithContentDescription("回复 -99")
+        fun top() = reading.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        val atClick = top()
+        compose.onNodeWithTag("loadOlderHistory").assertIsDisplayed().performClick()
+        compose.onNodeWithText("正在加载更早记录").assertIsDisplayed()
+        val pending = top()
+        compose.runOnIdle { first = -149 }
+        val inserted = top()
+        compose.runOnIdle { loading = false }
+        val complete = top()
+        assertEquals("manual page during loading", atClick, pending, 1f)
+        assertEquals("manual page after insertion", atClick, inserted, 1f)
+        assertEquals("manual page after completion", atClick, complete, 1f)
+
+        // A slow response must respect any scrolling after the click.
+        timeline.performScrollToIndex(0)
+        compose.onNodeWithTag("loadOlderHistory").performClick()
+        compose.onNodeWithText("正在加载更早记录").assertIsDisplayed()
+        timeline.performScrollToIndex(11)
+        val moved = compose.onNodeWithContentDescription("回复 -139")
+        val movedTop = moved.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        compose.runOnIdle {
+            first = -199
+            loading = false
+        }
+        assertEquals("scroll during loading", movedTop, moved.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+
+        // The last page replaces the header with just one message. The anchor
+        // has the same list index, but the row above it has a different height.
+        timeline.performScrollToIndex(0)
+        val lastAnchor = compose.onNodeWithContentDescription("回复 -199")
+        val lastTop = lastAnchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        compose.onNodeWithTag("loadOlderHistory").performClick()
+        compose.onNodeWithText("正在加载更早记录").assertIsDisplayed()
+        compose.runOnIdle {
+            first = -200
+            more = false
+            loading = false
+        }
+        assertEquals("last page", lastTop, lastAnchor.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+        timeline.performScrollToIndex(0)
+        compose.onNodeWithContentDescription("回复 -200").assertIsDisplayed()
     }
 
     @Test
@@ -270,11 +323,15 @@ class ConversationPaneTest {
         }
 
         compose.waitUntil(timeoutMillis = 5_000) { automaticRequests == 2 }
+        val visible = compose.onNodeWithContentDescription("更早回复 2")
+        val before = visible.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
         compose.onNodeWithTag("loadOlderHistory").assertIsDisplayed().performClick()
         compose.runOnIdle {
             assertEquals(3, automaticRequests)
             assertTrue(!loadAllRequested)
         }
+        assertEquals("short page", before, visible.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.onNodeWithTag("conversationTimeline").performScrollToIndex(0)
         compose.onNodeWithTag("loadAllHistory").assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(loadAllRequested) }
     }

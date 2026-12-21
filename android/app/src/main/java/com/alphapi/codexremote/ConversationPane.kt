@@ -75,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.derivedStateOf
@@ -83,7 +84,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -97,6 +97,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -348,6 +349,30 @@ private fun ConversationTimeline(
             .build()
     }
     val listState = key(detail.threadId) { rememberLazyListState() }
+    val density = LocalDensity.current
+    val normalPadding = with(density) { 16.dp.roundToPx() }
+    var bottomReserve by remember(listState) { mutableIntStateOf(0) }
+    fun spaceBelowMessages(): Int {
+        val layout = listState.layoutInfo
+        val last = layout.visibleItemsInfo.lastOrNull() ?: return 0
+        if (last.index != layout.totalItemsCount - 1) return 0
+        return (layout.viewportEndOffset - last.offset - last.size - normalPadding).coerceAtLeast(0)
+    }
+    fun loadFromButton(load: () -> Unit) {
+        // A short conversation cannot scroll past its last row. Keep the existing
+        // blank space below it available when the new rows are inserted above.
+        bottomReserve = spaceBelowMessages()
+        load()
+    }
+    // Let upward browsing and new replies consume the gap. It must not turn
+    // into a permanent blank area at the end of a long conversation.
+    LaunchedEffect(listState, bottomReserve > 0, normalPadding) {
+        if (bottomReserve > 0) {
+            snapshotFlow { spaceBelowMessages() }.collect { gap ->
+                bottomReserve = minOf(bottomReserve, gap)
+            }
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
     var positionedInitially by remember(detail.threadId) { mutableStateOf(false) }
     var autoRequestedCursor by remember(detail.threadId) { mutableStateOf<String?>(null) }
@@ -364,36 +389,34 @@ private fun ConversationTimeline(
         }
     }
     val headerCount = if (showHistoryRetry || showPageActions || showHistoryProgress) 1 else 0
-    // Sample the previous layout before LazyColumn receives the new page. A loading
-    // header may be the first visible row, so anchor to the first actual message.
-    val previousLayout = remember(listState, blocks, detail.status) {
-        Snapshot.withoutReadObservation { listState.layoutInfo }
-    }
-    LaunchedEffect(listState, blocks, detail.status) {
-        if (blocks.isEmpty()) return@LaunchedEffect
-        if (!positionedInitially) {
+    LaunchedEffect(listState, blocks.isEmpty()) {
+        if (blocks.isNotEmpty() && !positionedInitially) {
             val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             listState.scrollToItem(total - 1)
             positionedInitially = true
-            return@LaunchedEffect
         }
-        if (listState.isScrollInProgress) return@LaunchedEffect
-        val anchor = previousLayout.visibleItemsInfo.firstOrNull {
-            (it.key as? String)?.startsWith("message:") == true
-        }
-        if (anchor != null && blocks.getOrNull(anchor.index - headerCount)?.stableKey() != anchor.key) {
-            val index = blocks.indexOfFirst { it.stableKey() == anchor.key }
-            if (index >= 0 && index + headerCount > anchor.index) {
-                listState.scrollToItem(index + headerCount, -anchor.offset)
-                return@LaunchedEffect
+    }
+    // Request the position for the next measure, before the inserted page can
+    // be drawn. Use the latest visible message so scrolling during a slow load wins.
+    DisposableEffect(listState, blocks, detail.status, headerCount) {
+        if (positionedInitially && blocks.isNotEmpty() && !listState.isScrollInProgress) {
+            val previous = listState.layoutInfo
+            val headerRemoved = headerCount == 0 && previous.visibleItemsInfo.firstOrNull()?.key == "history-header"
+            val anchor = previous.visibleItemsInfo.firstOrNull {
+                (it.key as? String)?.startsWith("message:") == true
+            }
+            val moved = anchor != null && blocks.getOrNull(anchor.index - headerCount)?.stableKey() != anchor.key
+            val index = if (moved || headerRemoved) blocks.indexOfFirst { it.stableKey() == anchor?.key } else -1
+            val last = previous.visibleItemsInfo.lastOrNull()
+            val wasAtBottom = last != null && last.index == previous.totalItemsCount - 1 &&
+                last.offset + last.size <= previous.viewportEndOffset
+            if (anchor != null && index >= 0 && (index + headerCount > anchor.index || headerRemoved)) {
+                listState.requestScrollToItem(index + headerCount, -anchor.offset)
+            } else if (wasAtBottom && !loadingOlderHistory && bottomReserve == 0) {
+                listState.requestScrollToItem(headerCount + blocks.lastIndex + if (detail.status == "active") 1 else 0)
             }
         }
-        val last = previousLayout.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
-        val wasAtBottom = last.index == previousLayout.totalItemsCount - 1 &&
-            last.offset + last.size <= previousLayout.viewportEndOffset
-        if (wasAtBottom && !loadingOlderHistory) {
-            listState.scrollToItem(headerCount + blocks.lastIndex + if (detail.status == "active") 1 else 0)
-        }
+        onDispose { }
     }
 
     LaunchedEffect(
@@ -432,63 +455,47 @@ private fun ConversationTimeline(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("conversationTimeline"),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(
+                start = 12.dp, end = 12.dp, top = 16.dp,
+                bottom = 16.dp + with(density) { bottomReserve.toDp() },
+            ),
         ) {
-            if (showHistoryRetry) {
-                item("older-history-retry") {
+            if (headerCount > 0) {
+                item("history-header") {
                     Row(
                         Modifier.fillMaxWidth().height(44.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = onLoadOlderHistory) {
-                            Icon(Icons.Default.History, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("重试加载更早记录")
+                        if (showHistoryProgress) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (loadingAllHistory) {
+                                    "正在加载全部历史记录（已加载 $historyPagesLoaded 页）"
+                                } else {
+                                    "正在加载更早记录"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        } else {
+                            TextButton(
+                                onClick = { loadFromButton(onLoadOlderHistory) },
+                                modifier = Modifier.testTag("loadOlderHistory"),
+                            ) {
+                                Icon(Icons.Default.History, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (showHistoryRetry) "重试加载更早记录" else "加载更早记录")
+                            }
+                            if (showPageActions) {
+                                TextButton(
+                                    onClick = { loadFromButton(onLoadAllHistory) },
+                                    modifier = Modifier.testTag("loadAllHistory"),
+                                ) {
+                                    Text("加载全部历史记录")
+                                }
+                            }
                         }
-                    }
-                }
-            } else if (showPageActions) {
-                item("load-all-history") {
-                    Row(
-                        Modifier.fillMaxWidth().height(44.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(
-                            onClick = onLoadOlderHistory,
-                            modifier = Modifier.testTag("loadOlderHistory"),
-                        ) {
-                            Icon(Icons.Default.History, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("加载更早记录")
-                        }
-                        TextButton(
-                            onClick = onLoadAllHistory,
-                            modifier = Modifier.testTag("loadAllHistory"),
-                        ) {
-                            Text("加载全部历史记录")
-                        }
-                    }
-                }
-            }
-            if (showHistoryProgress) {
-                item("older-history") {
-                    Row(
-                        Modifier.fillMaxWidth().height(36.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (loadingAllHistory) {
-                                "正在加载全部历史记录（已加载 $historyPagesLoaded 页）"
-                            } else {
-                                "正在加载更早记录"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                        )
                     }
                 }
             }
@@ -549,6 +556,7 @@ private fun ConversationTimeline(
         if (showJumpToLatest) {
             SmallFloatingActionButton(
                 onClick = {
+                    bottomReserve = 0
                     val last = listState.layoutInfo.totalItemsCount - 1
                     if (last >= 0) {
                         coroutineScope.launch { listState.animateScrollToItem(last) }
