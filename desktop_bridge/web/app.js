@@ -55,17 +55,18 @@ async function loadTasks(more = false, keep = false) {
 
 function controls(c) {
   const turn = c.task.activeTurnId;
-  $("send").textContent = turn ? "补充" : "发送";
+  $("send").textContent = turn ? "引导" : "发送";
   $("settings").textContent = [c.task.settings?.model, c.task.settings?.effort].filter(Boolean).join(" · ") || "模型";
   $("stop").hidden = !turn;
-  $("enqueue").hidden = !turn || !c.queue || !!c.draft.files.length;
+  const paused = c.queue?.messages.some(m => m.paused);
+  $("enqueue").hidden = !turn || !c.queue || paused || !!c.draft.files.length;
   $("attach").hidden = !capabilities.attachments?.enabled;
   $("files").replaceChildren(...c.draft.files.map(file => button(file.name + " ×", async () => {
     await api("/attachments/" + encodeURIComponent(file.attachmentId), "DELETE");
     c.draft.files = c.draft.files.filter(other => other !== file);
     if (current === c) controls(c);
   })));
-  $("queue").replaceChildren(...(c.queue?.messages || []).map(m => button("取消排队 · " + m.text, async () => {
+  $("queue").replaceChildren(...(c.queue?.messages || []).map(m => button((paused ? "已暂停，点此移除 · " : "取消排队 · ") + m.text, async () => {
     if (!confirm("取消这条排队消息？")) return;
     await api(c.path + "/queue/" + encodeURIComponent(m.id) + "?expectedQueueHash=" + encodeURIComponent(c.queue.hash), "DELETE");
     await refresh();

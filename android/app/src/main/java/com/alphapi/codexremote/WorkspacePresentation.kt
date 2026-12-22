@@ -107,3 +107,8 @@ internal fun defaultDeliveryFor(status: String): DeliveryMode = when (status) {
     "active", "inProgress" -> DeliveryMode.STEER
     else -> DeliveryMode.START
 }
+
+internal fun effectiveDeliveryFor(status: String, choice: DeliveryMode?): DeliveryMode {
+    val default = defaultDeliveryFor(status)
+    return if (default == DeliveryMode.STEER && choice == DeliveryMode.QUEUE) choice else default
+}

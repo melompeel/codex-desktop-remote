@@ -13,6 +13,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -520,7 +522,8 @@ class ConversationPaneTest {
 
     @Test
     fun exposesSteerQueueStopAndQueuedCancellationWhileTaskIsActive() {
-        var delivery = DeliveryMode.STEER
+        var delivery by mutableStateOf(DeliveryMode.STEER)
+        var queueSupported by mutableStateOf(true)
         var stopped = false
         var cancelled = ""
         compose.setContent {
@@ -535,7 +538,7 @@ class ConversationPaneTest {
                     queueReady = true,
                     attachments = emptyList(),
                     models = emptyList(),
-                    capabilities = RemoteCapabilitiesDto(deliveries = listOf("auto", "start", "steer", "queue"), queue = true),
+                    capabilities = RemoteCapabilitiesDto(deliveries = listOf("auto", "start", "steer", "queue"), queue = queueSupported),
                     sending = false,
                     stopping = false,
                     onDraftChange = {},
@@ -550,8 +553,14 @@ class ConversationPaneTest {
             }
         }
 
-        compose.onNodeWithText("调整方向").assertIsDisplayed()
-        compose.onNodeWithText("加入队列").performClick()
+        compose.onNodeWithText("引导").assertIsSelected()
+        compose.onNodeWithText("排队").performClick()
+        compose.onNodeWithText("排队").assertIsSelected()
+        compose.onNodeWithText("本轮正常完成后，按顺序逐条发送").assertIsDisplayed()
+        compose.runOnIdle { queueSupported = false }
+        compose.onNodeWithText("排队").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("发送").assertIsNotEnabled()
+        compose.onNodeWithText("当前电脑端不支持排队，请更新电脑端").assertIsDisplayed()
         compose.onNodeWithContentDescription("停止当前任务").performClick()
         compose.onNodeWithContentDescription("取消排队消息").performClick()
 

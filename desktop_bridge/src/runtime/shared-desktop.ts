@@ -233,14 +233,51 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
 
   async startTurn(threadId: string, text: string, options: TurnMessageOptions = {}): Promise<IpcFrame> {
     await this.discoverOwner(threadId);
-    const settings = record(this.requireSession().threads.get(threadId)?.latestThreadSettings);
-    await this.request("turn/start", {
+    await this.issueTurn(this.requireSession(), threadId, text, options);
+    return success();
+  }
+
+  private issueTurn(session: DesktopSession, threadId: string, text: string, options: TurnMessageOptions = {}) {
+    const settings = record(session.threads.get(threadId)?.latestThreadSettings);
+    return this.call(session, { method: "turn/start", params: {
       threadId,
       input: turnInput(text, options),
       ...(typeof settings?.model === "string" ? { model: settings.model } : {}),
       ...(typeof settings?.effort === "string" ? { effort: settings.effort } : {}),
-    });
+    } });
+  }
+
+  async setQueuedFollowUps(threadId: string, messages: Json[]): Promise<IpcFrame> {
+    // The controller checks the queue hash. Replace synchronously before another
+    // phone or a completion event can act on the same snapshot.
+    const session = this.requireSession();
+    const current = this.store.getQueue(threadId);
+    if (!session.threads.has(threadId) || !current) throw new Error("queue-state-unavailable");
+    if (messages.length > current.messages.length) {
+      this.activeTurn(threadId);
+      if (current.messages.some(m => m.paused)) throw new Error("queue-paused");
+    }
+    this.store.applyQueueSnapshot(threadId, messages);
     return success();
+  }
+
+  private advanceQueue(session: DesktopSession, threadId: string, status: unknown): void {
+    const messages = this.store.getQueue(threadId)?.messages ?? [];
+    const [head, ...rest] = messages;
+    if (!head || head.paused) return;
+    if (status !== "completed") {
+      this.store.applyQueueSnapshot(threadId, messages.map(m => ({ ...m, paused: true })));
+      return;
+    }
+    // Claim exactly one entry before writing to this session. A timeout does
+    // not tell us whether the server started the turn, so never retry it.
+    this.store.applyQueueSnapshot(threadId, rest);
+    void this.issueTurn(session, threadId, head.text).catch(() => {
+      if (this.session !== session || !session.threads.has(threadId)) return;
+      const current = this.store.getQueue(threadId);
+      if (!current) return;
+      this.store.applyQueueSnapshot(threadId, [head, ...current.messages].map(m => ({ ...m, paused: true })));
+    });
   }
 
   async steer(threadId: string, text: string, options: TurnMessageOptions = {}): Promise<IpcFrame> {
@@ -516,17 +553,23 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     }
     const previous = session.threads.get(threadId);
     if (!previous) return;
+    const completed = method === "turn/completed" ? record(params.turn) : null;
+    const last = completed ? array(previous.turns).at(-1) : null;
     const thread = { ...previous };
     if (method === "thread/status/changed") thread.threadRuntimeStatus = params.status;
     else if (method === "thread/name/updated") thread.title = params.threadName ?? params.name;
     else if (!applyTurnNotification(thread, method, params)) return;
     session.threads.set(threadId, thread);
     this.publish(session, threadId);
+    if (completed && last?.status === "inProgress" && last.id === completed.id) {
+      this.advanceQueue(session, threadId, completed.status);
+    }
   }
 
   private ingestThread(session: DesktopSession, raw: Json, replaceTurns = false): void {
     if (this.session !== session || typeof raw.id !== "string") return;
     const previous = session.threads.get(raw.id);
+    if (!previous || !this.store.getQueue(raw.id)) this.store.applyQueueSnapshot(raw.id, []);
     const turns = replaceTurns || array(raw.turns).length > 0 ? array(raw.turns) : array(previous?.turns);
     session.threads.set(raw.id, {
       ...previous, ...raw, title: raw.name ?? previous?.title ?? raw.preview,

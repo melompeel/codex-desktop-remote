@@ -114,6 +114,83 @@ describe("Shared Desktop App Server", () => {
     });
   });
 
+  async function queueSession() {
+    const { shared, store, url } = await setup();
+    const bridge = new BridgeController(shared, store);
+    const relay = new WebSocket(url + "/native");
+    sockets.push(relay);
+    const send = (packet: object) => relay.send(JSON.stringify({ kind: "server", raw: JSON.stringify(packet) }));
+    const turn = (id: string, status = "inProgress") => send({
+      method: status === "inProgress" ? "turn/started" : "turn/completed",
+      params: { threadId: "q", turn: { id, status } },
+    });
+    const starts: string[] = [];
+    relay.on("message", data => {
+      const request = JSON.parse(data.toString());
+      if (request.method !== "turn/start") return;
+      const text = request.params.input[0].text;
+      starts.push(text);
+      if (text === "reject") send({ id: request.id, error: { code: -32600 } });
+      else {
+        send({ id: request.id, result: {} });
+        turn("next-" + starts.length);
+      }
+    });
+    await once(relay, "open");
+    relay.send(JSON.stringify({ kind: "hello", ready: true, threads: [] }));
+    send({ method: "thread/started", params: { thread: { id: "q", cwd: process.cwd(), turns: [] } } });
+    turn("initial");
+    await vi.waitFor(() => expect(store.readThread("q")?.state.turns).toHaveLength(1));
+    const queue = () => bridge.getQueue("q");
+    const add = (text: string, hash = queue().hash) => bridge.sendMessage("q", text, {
+      delivery: "queue", expectedQueueHash: hash,
+    });
+    return { starts, turn, bridge, queue, add, relay, store };
+  }
+
+  it("runs one queued text per successful turn, with cancellation and duplicate completion protection", async () => {
+    const { starts, turn, bridge, queue, add, relay, store } = await queueSession();
+    expect(bridge.capabilities.queue).toBe(true);
+    const empty = queue().hash;
+    await expect(bridge.sendMessage("q", "old turn", {
+      delivery: "queue", expectedQueueHash: empty, expectedTurnId: "old",
+    })).rejects.toThrow("stale-turn-id");
+    await add("first");
+    await expect(add("stale", empty)).rejects.toThrow("queue-hash-conflict");
+    const cancelled = await add("cancel");
+    await add("second");
+    await bridge.cancelQueuedMessage("q", cancelled.queuedMessageId!, queue().hash);
+    expect(queue().messages.map(m => m.text)).toEqual(["first", "second"]);
+    expect(starts).toEqual([]);
+    turn("initial", "completed");
+    turn("initial", "completed");
+    await vi.waitFor(() => expect(store.readThread("q")?.state.turns).toHaveLength(2));
+    expect(starts).toEqual(["first"]);
+    expect(queue().messages.map(m => m.text)).toEqual(["second"]);
+    turn("next-1", "completed");
+    await vi.waitFor(() => expect(starts).toEqual(["first", "second"]));
+    expect(queue().messages).toEqual([]);
+    relay.close();
+    await vi.waitFor(() => expect(store.getQueue("q")).toBeNull());
+  });
+
+  it.each(["interrupted", "failed", "rejected"])("pauses follow-ups after %s without replay", async status => {
+    const { starts, turn, queue, add, bridge, store } = await queueSession();
+    await add("reject");
+    await add("later");
+    turn("initial", status === "rejected" ? "completed" : status);
+    await vi.waitFor(() => expect(queue().messages[0]?.paused).toBe(true));
+    turn("manual");
+    turn("manual", "completed");
+    await vi.waitFor(() => expect(store.readThread("q")?.state.turns).toContainEqual(
+      expect.objectContaining({ id: "manual", status: "completed" }),
+    ));
+    expect(starts).toEqual(status === "rejected" ? ["reject"] : []);
+    expect(queue().messages.map(m => m.text)).toEqual(["reject", "later"]);
+    for (const message of queue().messages) await bridge.cancelQueuedMessage("q", message.id, queue().hash);
+    expect(queue().messages).toEqual([]);
+  });
+
   it("rejects a browser Origin and connections without the launch URL", async () => {
     const { url } = await setup();
     const browser = new WebSocket(url, { origin: "http://127.0.0.1" });

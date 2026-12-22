@@ -190,6 +190,7 @@ data class QueuedFollowUpDto(
     val text: String,
     val createdAt: Long? = null,
     val attachmentIds: List<String> = emptyList(),
+    val paused: Boolean = false,
 )
 
 @Serializable

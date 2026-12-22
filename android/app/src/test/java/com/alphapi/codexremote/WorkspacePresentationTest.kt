@@ -6,6 +6,15 @@ import org.junit.Test
 
 class WorkspacePresentationTest {
     @Test
+    fun deliveryMatchesTheCurrentTurnEvenAfterAQueueSelection() {
+        assertEquals(DeliveryMode.START, effectiveDeliveryFor("idle", DeliveryMode.QUEUE))
+        assertEquals(DeliveryMode.START, effectiveDeliveryFor("completed", DeliveryMode.STEER))
+        assertEquals(DeliveryMode.STEER, effectiveDeliveryFor("inProgress", DeliveryMode.START))
+        assertEquals(DeliveryMode.STEER, effectiveDeliveryFor("active", null))
+        assertEquals(DeliveryMode.QUEUE, effectiveDeliveryFor("active", DeliveryMode.QUEUE))
+    }
+
+    @Test
     fun keepsRecentTasksVisibleWhileDesktopOwnersAreReloaded() {
         val running = task("live", "C:/Work/Demo", ownerAvailable = true)
         val history = task("history", "C:/Work/Demo")

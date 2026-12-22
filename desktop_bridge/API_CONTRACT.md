@@ -219,7 +219,7 @@ from the compact timeline:
 - `auto` keeps legacy behavior: start while idle, steer while active.
 - `start` fails if a turn is active.
 - `steer` requires the matching `expectedTurnId`.
-- `queue` requires the latest `expectedQueueHash`; queued attachments are not supported.
+- `queue` requires the latest `expectedQueueHash`; if supplied, `expectedTurnId` must match the running turn. Queued attachments are not supported.
 - Text may be empty only when at least one attachment is present.
 - Reusing an idempotency key in the same device/task scope returns the original result.
 
@@ -242,7 +242,12 @@ A queue response also includes the predicted replacement `queueHash`.
 
 Cancel with
 `DELETE /v1/tasks/:threadId/queue/:messageId?expectedQueueHash=<hash>&idempotencyKey=<id>`.
-The owner broadcasts the authoritative replacement queue after either mutation.
+The IPC owner broadcasts the authoritative replacement queue after either mutation.
+In shared App Server mode the Bridge keeps the phone queue in memory per live
+thread. Each successful completion of the current turn starts one queued
+message. Interrupted or failed turns and unconfirmed starts mark pending
+entries with `paused: true`. Inspect the conversation and remove these entries
+before adding more. A desktop disconnect or thread closure clears the queue.
 
 ## Attachments
 

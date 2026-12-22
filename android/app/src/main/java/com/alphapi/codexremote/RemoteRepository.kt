@@ -626,8 +626,13 @@ class RemoteRepository private constructor(context: Context) {
         val attachmentIds = attachments.mapNotNull { it.attachmentId }
         if ((text.isEmpty() && attachmentIds.isEmpty()) || attachments.any { it.uploadState != AttachmentUploadState.READY }) return
         val task = snapshot.tasks.firstOrNull { it.threadId == threadId } ?: return
-        val requestedDelivery = snapshot.deliveryByThread[threadId] ?: defaultDeliveryFor(task.status)
-        if (requestedDelivery == DeliveryMode.QUEUE && attachments.isNotEmpty()) return
+        val requestedDelivery = effectiveDeliveryFor(task.status, snapshot.deliveryByThread[threadId])
+        if (requestedDelivery == DeliveryMode.QUEUE &&
+            (attachments.isNotEmpty() || !snapshot.capabilities.explicitDelivery || !snapshot.capabilities.queue)
+        ) {
+            update { it.copy(error = "当前无法排队，请检查电脑端版本和附件，或手动选择引导") }
+            return
+        }
         val delivery = if (snapshot.capabilities.explicitDelivery) requestedDelivery else null
         if (delivery == DeliveryMode.STEER && task.activeTurnId == null) {
             update { it.copy(error = "当前轮次状态尚未同步，请刷新后重试") }
@@ -1056,11 +1061,15 @@ class RemoteRepository private constructor(context: Context) {
                 capabilities = payload.capabilities,
                 models = payload.models,
                 taskListLoading = false,
-                queueByThread = if (requestedSelection != null && resolved.threadId == requestedSelection && queue != null) {
-                    current.queueByThread + (requestedSelection to queue.values())
+                deliveryByThread = current.deliveryByThread.filterKeys { id ->
+                    tasks.any { it.threadId == id && defaultDeliveryFor(it.status) == DeliveryMode.STEER }
+                },
+                queueByThread = if (requestedSelection != null && resolved.threadId == requestedSelection) {
+                    current.queueByThread + (requestedSelection to queue?.values().orEmpty())
                 } else current.queueByThread,
-                queueHashByThread = if (requestedSelection != null && resolved.threadId == requestedSelection && queue != null) {
-                    current.queueHashByThread + (requestedSelection to queue.hash)
+                queueHashByThread = if (requestedSelection != null && resolved.threadId == requestedSelection) {
+                    if (queue == null) current.queueHashByThread - requestedSelection
+                    else current.queueHashByThread + (requestedSelection to queue.hash)
                 } else current.queueHashByThread,
                 taskMediaById = current.taskMediaById.filterKeys { it in visibleMediaIds },
                 loadingTaskMediaIds = current.loadingTaskMediaIds.filterTo(mutableSetOf()) {

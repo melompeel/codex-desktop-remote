@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -170,9 +171,9 @@ internal fun TaskConversationPane(
         onAttachmentsSelected,
     )
     val active = task.status == "active" || task.status == "inProgress"
-    val effectiveDelivery = if (active) {
-        deliveryMode.takeIf { it == DeliveryMode.STEER || it == DeliveryMode.QUEUE } ?: DeliveryMode.STEER
-    } else DeliveryMode.START
+    val effectiveDelivery = effectiveDeliveryFor(task.status, deliveryMode)
+    val queueSupported = capabilities.queue && capabilities.explicitDelivery
+    val queuePaused = queued.any { it.paused }
 
     Column(Modifier.fillMaxSize()) {
         taskConnectionPresentation(task.ownerAvailable, activating, syncing, ipcConnected)?.let {
@@ -212,13 +213,15 @@ internal fun TaskConversationPane(
             onValueChange = onDraftChange,
             deliveryMode = effectiveDelivery,
             active = active,
-            queueSupported = capabilities.queue && capabilities.explicitDelivery,
+            queueSupported = queueSupported,
+            queueReady = queueReady && !queuePaused,
+            queuePaused = queuePaused,
             attachmentsSupported = capabilities.attachments.enabled,
             attachments = attachments,
             canSend = canWrite && !sending && (draft.isNotBlank() || attachments.isNotEmpty()) &&
                 attachments.none { it.uploadState != AttachmentUploadState.READY } &&
                 (effectiveDelivery != DeliveryMode.STEER || task.activeTurnId != null || !capabilities.explicitDelivery) &&
-                (effectiveDelivery != DeliveryMode.QUEUE || (attachments.isEmpty() && queueReady)),
+                (effectiveDelivery != DeliveryMode.QUEUE || (attachments.isEmpty() && queueSupported && queueReady && !queuePaused)),
             sending = sending,
             stopping = stopping,
             canStop = canWrite && active,
@@ -261,8 +264,10 @@ private fun QueuedFollowUps(
     onCancel: (String) -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 6.dp)) {
-            Text("已排队 ${queued.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Column(Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState())
+            .padding(start = 12.dp, top = 8.dp, bottom = 6.dp)) {
+            val label = if (queued.any { it.paused }) "队列已暂停，请核对记录并移除待处理消息" else "已排队 ${queued.size}"
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             queued.forEach { message ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1115,6 +1120,8 @@ private fun MessageComposer(
     deliveryMode: DeliveryMode,
     active: Boolean,
     queueSupported: Boolean,
+    queueReady: Boolean,
+    queuePaused: Boolean,
     attachmentsSupported: Boolean,
     attachments: List<ComposerAttachment>,
     canSend: Boolean,
@@ -1182,7 +1189,11 @@ private fun MessageComposer(
             OutlinedTextField(
                 value = value,
                 onValueChange = onValueChange,
-                placeholder = { Text("给 Codex 发消息") },
+                placeholder = { Text(when (deliveryMode) {
+                    DeliveryMode.STEER -> "立即引导当前任务"
+                    DeliveryMode.QUEUE -> "当前轮次完成后发送"
+                    DeliveryMode.START -> "给 Codex 发消息"
+                }) },
                 minLines = 1,
                 maxLines = 5,
                 modifier = Modifier.fillMaxWidth().testTag("composerInput"),
@@ -1192,7 +1203,7 @@ private fun MessageComposer(
                 Modifier.fillMaxWidth().testTag("composerDeliveryControls"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (active && queueSupported) {
+                if (active) {
                     Row(
                         Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1200,17 +1211,18 @@ private fun MessageComposer(
                         FilterChip(
                             selected = deliveryMode == DeliveryMode.STEER,
                             onClick = { onDeliveryChange(DeliveryMode.STEER) },
-                            label = { Text("调整方向") },
+                            label = { Text("引导") },
                         )
                         FilterChip(
                             selected = deliveryMode == DeliveryMode.QUEUE,
                             onClick = { onDeliveryChange(DeliveryMode.QUEUE) },
-                            label = { Text("加入队列") },
+                            enabled = queueSupported && queueReady && attachments.isEmpty(),
+                            label = { Text("排队") },
                         )
                     }
                 } else {
                     Text(
-                        if (active) "发送到当前轮次" else "开始新一轮",
+                        "开始新一轮",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1227,6 +1239,18 @@ private fun MessageComposer(
                     if (sending && value.isNotBlank()) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(Icons.AutoMirrored.Filled.Send, "发送")
                 }
+            }
+            if (active) {
+                val hint = when {
+                    !queueSupported -> "当前电脑端不支持排队，请更新电脑端"
+                    queuePaused -> "移除暂停的消息后可重新排队"
+                    attachments.isNotEmpty() -> "排队仅支持文字，有附件时请选择引导"
+                    !queueReady -> "队列尚未同步，请稍后重试"
+                    deliveryMode == DeliveryMode.QUEUE -> "本轮正常完成后，按顺序逐条发送"
+                    else -> null
+                }
+                if (hint != null) Text(hint, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

@@ -606,6 +606,7 @@ export class BridgeController {
     } else {
       if (!this.control.setQueuedFollowUps) throw new Error("queue-control-unavailable");
       if (!thread || !isActive) throw new Error("turn-not-active");
+      if (options.expectedTurnId && options.expectedTurnId !== metadata.activeTurnId) throw new Error("stale-turn-id");
       if (attachments.length > 0) throw new Error("queued-attachments-unsupported");
       if (!options.expectedQueueHash) throw new Error("expected-queue-hash-required");
       if (!metadata.cwd) throw new Error("thread-cwd-required");
