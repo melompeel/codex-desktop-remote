@@ -179,6 +179,11 @@ Android 上的审批、回答请求和完成提醒通知都携带对应任务位
 - [Bridge API](./desktop_bridge/API_CONTRACT.md)
 - [Windows 管理器说明](./windows_launcher/WINDOWS_README.txt)
 
+## v0.7.8 安卓网页预览修复
+
+- 修复部分 HTML 预览中只显示按钮和时间、画面缩成小点的问题。更新 Android App 后，在原对话中重新打开链接即可。
+- Windows 管理器仅同步版本号，已使用 v0.7.7 的电脑无需重启或重新配对。
+
 ## v0.7.7 安卓预览与历史附件
 
 - 重连后，手机缓存的旧消息仍可按原消息查找图片和文件，避免同名图片混淆。请同时更新 Windows 管理器与 Android App。

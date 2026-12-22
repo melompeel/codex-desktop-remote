@@ -3,6 +3,7 @@ package com.alphapi.codexremote
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
+import android.view.ViewGroup.LayoutParams
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -65,6 +66,9 @@ private const val PREVIEW_POLICY = "sandbox allow-scripts; default-src 'none'; s
 // file as a stream, with an opaque origin and no access to the Bridge or local files.
 @SuppressLint("SetJavaScriptEnabled")
 internal fun createHtmlPreview(context: Context, file: File): WebView = WebView(context).apply {
+    // WebView treats WRAP_CONTENT as an unbounded page even when Compose
+    // measures it at full size. That makes CSS viewport heights (svh) zero.
+    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     settings.apply {
         allowFileAccess = false
         allowContentAccess = false

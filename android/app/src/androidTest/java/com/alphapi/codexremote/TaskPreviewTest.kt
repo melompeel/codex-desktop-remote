@@ -2,6 +2,8 @@ package com.alphapi.codexremote
 
 import android.util.Base64
 import android.webkit.WebView
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.toPixelMap
@@ -26,15 +28,20 @@ class TaskPreviewTest {
     fun largeStandaloneHtmlRunsInlineControlsWithoutNetworkOrFileAccess() {
         val file = File.createTempFile("day-cycle", ".html", compose.activity.cacheDir)
         file.writeText(
-            "<!doctype html><meta charset=utf-8><!--" + "a".repeat(2_500_000) + "-->" +
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>" +
+                "<!--" + "a".repeat(2_500_000) + "-->" +
+                "<canvas width=786 height=1704 style='height:61svh;width:auto;display:block'></canvas>" +
                 "<button onclick=\"document.title='播放'\">play</button>" +
                 "<script>document.title='ready'</script>",
         )
         lateinit var web: WebView
         try {
             compose.setContent {
-                AndroidView(factory = { createHtmlPreview(it, file).also { view -> web = view } },
-                    onRelease = { it.destroy() })
+                AndroidView(
+                    factory = { createHtmlPreview(it, file).also { view -> web = view } },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = { it.destroy() },
+                )
             }
             compose.waitUntil(12_000) { compose.runOnIdle { web.title == "ready" } }
             val results = LinkedBlockingQueue<String>()
@@ -47,6 +54,17 @@ class TaskPreviewTest {
                 }
             }
             assertEquals("\"播放\"", results.poll(3, TimeUnit.SECONDS))
+            // The canvas backing store can be full size while the CSS box is 0 x 0.
+            compose.runOnIdle {
+                web.evaluateJavascript(
+                    """(() => {
+                        const rect = document.querySelector('canvas').getBoundingClientRect();
+                        return innerHeight > 0 && rect.width > 0 &&
+                            Math.abs(rect.height - innerHeight * 0.61) < 2;
+                    })()""",
+                ) { results.offer(it) }
+            }
+            assertEquals("Canvas must occupy 61% of the visible viewport", "true", results.poll(3, TimeUnit.SECONDS))
         } finally {
             file.delete()
         }
