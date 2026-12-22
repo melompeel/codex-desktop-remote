@@ -380,6 +380,45 @@ describe("Bridge HTTP API", () => {
     }]);
   });
 
+  it("resolves cached preview links and images after reconnect without replaying a whole thread", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codex-remote-preview-"));
+    temporaryRoots.push(root);
+    const html = join(root, "day-cycle.html");
+    const image = join(root, "phases.png");
+    await writeFile(html, "<button>play</button>");
+    await writeFile(image, "image fixture");
+    const item = { id: "original", type: "agentMessage",
+      text: `![phases](<${pathToFileURL(image).href}>)\n[preview](<${pathToFileURL(html).href}>)` };
+    const readThread = vi.fn(async () => { throw new Error("unexpected-full-read"); });
+    const readItemPage = vi.fn(async (threadId: string, turnId?: string, cursor?: string) => {
+      expect(threadId).toBe("task");
+      expect(turnId).toBe("original-turn");
+      return cursor ? { data: [{ turnId, item }], nextCursor: null } : { data: [], nextCursor: "earlier" };
+    });
+    const catalog = { listThreads: async () => [], readThread, readItemPage };
+    const { app, store, registry, controller } = setup(undefined, undefined, catalog);
+    const { token } = await registry.issue("device-preview", "Pixel", "android");
+    store.publishAppServerSnapshot("task", { turns: [{ id: "original-turn", items: [item] }] });
+    const cached = await controller.getTaskDetail("task");
+    const media = cached.items[0]!.media!;
+    const file = cached.items[1]!.resources![0]!;
+    store.removeLiveThread("task");
+    store.publishAppServerSnapshot("task", { turns: [] });
+    const download = (path: string) => {
+      const url = "/v1/tasks/task/" + path + "?turnId=original-turn";
+      return app.inject({ method: "GET", url, headers: signedHeaders(token, "GET", url, "", path) });
+    };
+    const preview = await download("resources/" + file.resourceId);
+    const picture = await download("media/" + media.mediaId);
+    expect([preview.statusCode, picture.statusCode]).toEqual([200, 200]);
+    expect(preview.body).toBe("<button>play</button>");
+    expect(preview.headers["content-disposition"]).toContain("attachment");
+    expect(picture.body).toBe("image fixture");
+    expect((await download("media/" + "a".repeat(32))).statusCode).toBe(404);
+    expect(readThread).not.toHaveBeenCalled();
+    expect(store.readThread("task")?.state.turns).toEqual([]);
+  });
+
   it("downloads only files explicitly linked by the task", async () => {
     const root = await mkdtemp(join(tmpdir(), "codex-remote-linked-file-"));
     temporaryRoots.push(root);

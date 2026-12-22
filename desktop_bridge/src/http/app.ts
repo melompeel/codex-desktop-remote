@@ -376,6 +376,7 @@ export function createBridgeApp(
     const media = await dependencies.controller.getTaskMedia(
       routeParam(request, "threadId"),
       routeParam(request, "mediaId"),
+      readString(asRecord(request.query)?.turnId) ?? undefined,
     );
     const metadata = await stat(media.fsPath).catch(() => null);
     if (!metadata?.isFile()) throw new Error("task-media-not-found");
@@ -395,6 +396,7 @@ export function createBridgeApp(
     const resource = await dependencies.controller.getTaskResource(
       routeParam(request, "threadId"),
       routeParam(request, "resourceId"),
+      readString(asRecord(request.query)?.turnId) ?? undefined,
     );
     const metadata = await stat(resource.fsPath).catch(() => null);
     if (!metadata?.isFile()) throw new Error("task-resource-not-found");

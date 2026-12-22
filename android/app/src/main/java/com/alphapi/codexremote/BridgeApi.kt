@@ -105,8 +105,9 @@ class BridgeApi(
         }
     }
 
-    suspend fun taskMedia(threadId: String, mediaId: String, destination: File) {
-        val path = "/v1/tasks/${encodePathSegment(threadId)}/media/${encodePathSegment(mediaId)}"
+    suspend fun taskMedia(threadId: String, mediaId: String, destination: File, turnId: String? = null) {
+        val path = "/v1/tasks/${encodePathSegment(threadId)}/media/${encodePathSegment(mediaId)}" +
+            turnId?.let { "?turnId=${encodeQuery(it)}" }.orEmpty()
         execute("GET", path) { response ->
             val body = requireNotNull(response.body)
             val maxBytes = 50L * 1_024 * 1_024
@@ -127,8 +128,9 @@ class BridgeApi(
         }
     }
 
-    suspend fun taskResource(threadId: String, resourceId: String): ByteArray {
-        val path = "/v1/tasks/${encodePathSegment(threadId)}/resources/${encodePathSegment(resourceId)}"
+    suspend fun taskResource(threadId: String, resourceId: String, turnId: String? = null): ByteArray {
+        val path = "/v1/tasks/${encodePathSegment(threadId)}/resources/${encodePathSegment(resourceId)}" +
+            turnId?.let { "?turnId=${encodeQuery(it)}" }.orEmpty()
         return execute("GET", path) { response -> response.body!!.bytes() }
     }
 

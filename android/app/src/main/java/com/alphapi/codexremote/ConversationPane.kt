@@ -1,6 +1,8 @@
 package com.alphapi.codexremote
 
 import android.graphics.Bitmap
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
 import java.io.File
 import android.net.Uri
 import android.content.Intent
@@ -685,7 +687,48 @@ private fun ConversationEntry(
 }
 
 @Composable
-private fun TimelineImage(
+private fun TaskPicture(
+    file: File?,
+    media: TimelineMediaDto,
+    bitmap: Bitmap,
+    animate: Boolean,
+    modifier: Modifier,
+) {
+    val gif = animate && file != null && media.mimeType == "image/gif"
+    var animation by remember(file, gif) { mutableStateOf<Drawable?>(null) }
+    LaunchedEffect(file, gif) {
+        if (gif) animation = withContext(Dispatchers.IO) { decodeTaskGif(file) }
+    }
+    val drawable = animation
+    // Keep the sampled first frame for layout and while the dialog owns playback.
+    if (drawable == null) {
+        Image(bitmap.asImageBitmap(), media.name, modifier, contentScale = ContentScale.Fit)
+    } else {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                object : ImageView(context) {
+                    override fun onVisibilityAggregated(isVisible: Boolean) {
+                        super.onVisibilityAggregated(isVisible)
+                        val player = this.drawable as? Animatable ?: return
+                        if (isVisible) player.start() else player.stop()
+                    }
+                }.apply {
+                    contentDescription = media.name
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageDrawable(drawable)
+                }
+            },
+            onRelease = {
+                (it.drawable as? Animatable)?.stop()
+                it.setImageDrawable(null)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun TimelineImage(
     media: TimelineMediaDto?,
     file: File?,
     loading: Boolean,
@@ -722,10 +765,11 @@ private fun TimelineImage(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 when {
-                    displayedBitmap != null -> Image(
-                        bitmap = displayedBitmap.asImageBitmap(),
-                        contentDescription = media.name,
-                        contentScale = ContentScale.Fit,
+                    displayedBitmap != null -> TaskPicture(
+                        file = file,
+                        media = media,
+                        bitmap = displayedBitmap,
+                        animate = !expanded,
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(displayedBitmap.width.toFloat() / displayedBitmap.height.coerceAtLeast(1))
@@ -775,11 +819,12 @@ private fun TimelineImage(
                     .background(Color(0xEE101010))
                     .clickable { expanded = false },
             ) {
-                Image(
-                    bitmap = displayedBitmap.asImageBitmap(),
-                    contentDescription = media.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                TaskPicture(
+                    file = file,
+                    media = media,
+                    bitmap = displayedBitmap,
+                    animate = true,
+                    modifier = Modifier.fillMaxSize().padding(16.dp).testTag("expandedImage:${media.mediaId}"),
                 )
                 IconButton(
                     onClick = { expanded = false },

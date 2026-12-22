@@ -31,6 +31,7 @@ export class AppServerCatalog implements TaskCatalogPort {
   private starting: Promise<void> | null = null;
   private processStartedAt = 0;
   private readonly historyReads = new Map<string, Promise<Record<string, unknown> | null>>();
+  private readonly itemPages = new Map<string, Promise<CatalogThreadPage>>();
   private modelCache: {
     expiresAt: number;
     models: Array<Record<string, unknown>>;
@@ -97,6 +98,20 @@ export class AppServerCatalog implements TaskCatalogPort {
       includeTurns: true,
     });
     return isRecord(result.thread) ? result.thread : null;
+  }
+
+  async readItemPage(threadId: string, turnId?: string, cursor?: string): Promise<CatalogThreadPage> {
+    const key = JSON.stringify([threadId, turnId, cursor]);
+    const pending = this.itemPages.get(key);
+    if (pending) return pending;
+    const read = this.readRequest("thread/items/list", {
+      threadId, turnId, cursor, sortDirection: "desc", limit: 50,
+    }).then(result => ({
+      data: Array.isArray(result.data) ? result.data.filter(isRecord) : [],
+      nextCursor: readString(result.nextCursor),
+    })).finally(() => this.itemPages.delete(key));
+    this.itemPages.set(key, read);
+    return read;
   }
 
   async hasThread(threadId: string): Promise<boolean> {
@@ -198,7 +213,7 @@ export class AppServerCatalog implements TaskCatalogPort {
   }
 
   private async readRequest(
-    method: "thread/list" | "thread/read" | "project/list" | "model/list",
+    method: "thread/list" | "thread/read" | "thread/items/list" | "project/list" | "model/list",
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     let lastError = new Error("app-server-not-running");

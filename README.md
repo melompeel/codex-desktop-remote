@@ -179,6 +179,12 @@ Android 上的审批、回答请求和完成提醒通知都携带对应任务位
 - [Bridge API](./desktop_bridge/API_CONTRACT.md)
 - [Windows 管理器说明](./windows_launcher/WINDOWS_README.txt)
 
+## v0.7.7 安卓预览与历史附件
+
+- 重连后，手机缓存的旧消息仍可按原消息查找图片和文件，避免同名图片混淆。请同时更新 Windows 管理器与 Android App。
+- 安卓对话中的 GIF 可自动播放，点击放大后继续播放。
+- 点击单文件 HTML 链接可在 App 内操作滑块和播放按钮。预览仅使用页面自带的资源，无法访问外部网络、电脑目录或手机本地文件。
+
 ## v0.7.6 桌面连接修复
 
 - 修复 Bridge 连接失败时可能导致桌面 App Server 栈溢出退出的问题。更新 Windows 包后，等当前任务结束，完全退出并重新打开 ChatGPT 一次，让新版连接组件生效。

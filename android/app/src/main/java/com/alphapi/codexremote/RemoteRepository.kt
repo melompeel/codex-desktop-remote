@@ -515,6 +515,8 @@ class RemoteRepository private constructor(context: Context) {
 
     fun openTaskResource(threadId: String, resource: TimelineResourceDto) {
         if (resource.resourceId in mutableState.value.downloadingResourceIds) return
+        val turnId = mutableState.value.taskDetail?.takeIf { it.threadId == threadId }
+            ?.items?.firstOrNull { resource in it.resources }?.turnId
         scope.launch {
             update {
                 it.copy(
@@ -523,12 +525,20 @@ class RemoteRepository private constructor(context: Context) {
                 )
             }
             runCatching {
-                val bytes = requireApi().taskResource(threadId, resource.resourceId)
+                val bytes = requireApi().taskResource(threadId, resource.resourceId, turnId)
                 val directory = File(applicationContext.cacheDir, "remote_files").apply { mkdirs() }
                 val safeName = resource.name.replace(Regex("[^A-Za-z0-9._ -]"), "_")
                     .ifBlank { "download" }
                 val file = File(directory, "${resource.resourceId.take(12)}-$safeName")
                 file.writeBytes(bytes)
+                if (file.extension.lowercase() in setOf("html", "htm")) {
+                    applicationContext.startActivity(
+                        Intent(applicationContext, HtmlPreviewActivity::class.java)
+                            .putExtra(HtmlPreviewActivity.FILE_NAME, file.name)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                    return@runCatching
+                }
                 val uri = FileProvider.getUriForFile(
                     applicationContext,
                     "${applicationContext.packageName}.files",
@@ -1117,7 +1127,8 @@ class RemoteRepository private constructor(context: Context) {
                     )
                 }
                 try {
-                    val file = mediaCache.load(cacheKey) { bridge.taskMedia(threadId, mediaId, it) }
+                    val turnId = snapshot.taskDetail?.items?.firstOrNull { it.media?.mediaId == mediaId }?.turnId
+                    val file = mediaCache.load(cacheKey) { bridge.taskMedia(threadId, mediaId, it, turnId) }
                     if (api === bridge) {
                         update { state ->
                             val stillVisible = state.selectedThreadId == threadId &&

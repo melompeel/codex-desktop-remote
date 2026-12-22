@@ -146,6 +146,7 @@ export interface TaskCatalogPort {
   listProjects?(): Promise<DesktopProject[]>;
   hasThread?(threadId: string): Promise<boolean>;
   readThread?(threadId: string): Promise<Record<string, unknown> | null>;
+  readItemPage?(threadId: string, turnId?: string, cursor?: string): Promise<CatalogThreadPage>;
   listModels?(refresh?: boolean): Promise<Array<Record<string, unknown>>>;
 }
 
@@ -509,35 +510,45 @@ export class BridgeController {
     return await sanitizeTaskDetail(presentThread({ threadId, revision: 0, state: history }, page));
   }
 
-  async getTaskMedia(threadId: string, mediaId: string): Promise<ThreadMediaFile> {
-    const live = this.store.readThread(threadId);
-    if (live) {
-      const media = resolveThreadMedia(live, mediaId);
-      if (!media) throw new Error("task-media-not-found");
-      return media;
-    }
-    const history = await this.catalog?.readThread?.(threadId);
-    if (!history) throw new Error("task-detail-not-found");
-    const media = resolveThreadMedia({ threadId, revision: 0, state: history }, mediaId);
-    if (!media) throw new Error("task-media-not-found");
-    return media;
+  getTaskMedia(threadId: string, mediaId: string, turnId?: string): Promise<ThreadMediaFile> {
+    return this.resolveFile(threadId, mediaId, turnId, resolveThreadMedia, "task-media-not-found");
   }
 
-  async getTaskResource(threadId: string, resourceId: string): Promise<ThreadResourceFile> {
+  getTaskResource(threadId: string, resourceId: string, turnId?: string): Promise<ThreadResourceFile> {
+    return this.resolveFile(threadId, resourceId, turnId, resolveThreadResource, "task-resource-not-found");
+  }
+
+  private async resolveFile<T>(
+    threadId: string, id: string, turnId: string | undefined,
+    resolve: (thread: ThreadStream, id: string) => T | null, missing: string,
+  ): Promise<T> {
+    if (!/^[a-f0-9]{32}$/.test(id)) throw new Error(missing);
     const live = this.store.readThread(threadId);
-    if (live) {
-      const resource = resolveThreadResource(live, resourceId);
-      if (!resource) throw new Error("task-resource-not-found");
-      return resource;
+    const file = live && resolve(live, id);
+    if (file) return file;
+    // Phone snapshots survive a reconnect. Only the newest page may be live.
+    // Use the turn as a hint, never a path, and re-check the original link ID.
+    if (this.catalog?.readItemPage) {
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await this.catalog.readItemPage(threadId, turnId, cursor);
+        const turns = page.data.flatMap(row =>
+          typeof row.turnId === "string" && (!turnId || row.turnId === turnId) && row.item
+            ? [{ id: row.turnId, items: [row.item] }] : []);
+        const match = resolve({ threadId, revision: 0, state: { turns } }, id);
+        if (match) return match;
+        if (!page.nextCursor || seen.has(page.nextCursor)) break;
+        cursor = page.nextCursor;
+        seen.add(cursor);
+      } while (seen.size < 16);
+    } else if (!live) {
+      const history = await this.catalog?.readThread?.(threadId);
+      if (!history) throw new Error("task-detail-not-found");
+      const match = resolve({ threadId, revision: 0, state: history }, id);
+      if (match) return match;
     }
-    const history = await this.catalog?.readThread?.(threadId);
-    if (!history) throw new Error("task-detail-not-found");
-    const resource = resolveThreadResource(
-      { threadId, revision: 0, state: history },
-      resourceId,
-    );
-    if (!resource) throw new Error("task-resource-not-found");
-    return resource;
+    throw new Error(missing);
   }
 
   async getTaskDiff(threadId: string): Promise<TaskDiff> {

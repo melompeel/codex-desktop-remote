@@ -17,6 +17,9 @@
         android:theme="@style/Theme.AlphaPiCodexRemote"
         android:usesCleartextTraffic="true">
         <activity
+            android:name=".HtmlPreviewActivity"
+            android:exported="false" />
+        <activity
             android:name=".UpdateInstallActivity"
             android:exported="false" />
 

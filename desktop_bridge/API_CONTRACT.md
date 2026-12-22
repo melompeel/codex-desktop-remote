@@ -124,6 +124,10 @@ links are rewritten to `codexremote://resource/<opaque-id>` and include resource
 download them with `GET /v1/tasks/:threadId/resources/:resourceId`. The Bridge resolves
 both IDs back against assistant output in the current task history. User-written
 links do not register downloadable resources, and network/UNC paths are rejected.
+Both downloads accept an optional signed `?turnId=...` from the timeline item.
+After a reconnect the Bridge can look up that turn in paginated history and
+verify the same opaque ID without loading the complete thread. The turn ID
+alone never grants access to a file. HTML downloads remain attachments.
 
 `PATCH /v1/tasks/:threadId/settings` accepts `{ "model": "...", "effort": "..." }`.
 The pair is validated against the live model list and affects the next turn.
