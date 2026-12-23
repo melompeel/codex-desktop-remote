@@ -524,12 +524,13 @@ class ConversationPaneTest {
     fun exposesSteerQueueStopAndQueuedCancellationWhileTaskIsActive() {
         var delivery by mutableStateOf(DeliveryMode.STEER)
         var queueSupported by mutableStateOf(true)
+        var steered = ""
         var stopped = false
         var cancelled = ""
         compose.setContent {
             MaterialTheme {
                 TaskConversationPane(
-                    task = TaskDto("thread-1", "Active", "active", 2, 0, true),
+                    task = TaskDto("thread-1", "Active", "active", 2, 0, true, activeTurnId = "turn-1"),
                     detail = TaskDetailDto("thread-1", "Active", "active", 2),
                     canWrite = true,
                     draft = "补充要求",
@@ -538,7 +539,8 @@ class ConversationPaneTest {
                     queueReady = true,
                     attachments = emptyList(),
                     models = emptyList(),
-                    capabilities = RemoteCapabilitiesDto(deliveries = listOf("auto", "start", "steer", "queue"), queue = queueSupported),
+                    capabilities = RemoteCapabilitiesDto(deliveries = listOf("auto", "start", "steer", "queue"),
+                        queue = queueSupported, queueSteer = queueSupported),
                     sending = false,
                     stopping = false,
                     onDraftChange = {},
@@ -546,6 +548,7 @@ class ConversationPaneTest {
                     onSend = {},
                     onStop = { stopped = true },
                     onCancelQueued = { cancelled = it },
+                    onSteerQueued = { steered = it },
                     onOpenSettings = {},
                     onAttachmentsSelected = {},
                     onRemoveAttachment = {},
@@ -553,11 +556,18 @@ class ConversationPaneTest {
             }
         }
 
-        compose.onNodeWithText("引导").assertIsSelected()
+        compose.onNodeWithTag("steerQueued:queued-1").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals("queued-1", steered)
+            assertEquals("", cancelled)
+            assertEquals(DeliveryMode.STEER, delivery)
+        }
+        compose.onNodeWithText("补充要求").assertIsDisplayed()
         compose.onNodeWithText("排队").performClick()
         compose.onNodeWithText("排队").assertIsSelected()
         compose.onNodeWithText("本轮正常完成后，按顺序逐条发送").assertIsDisplayed()
         compose.runOnIdle { queueSupported = false }
+        compose.onAllNodesWithTag("steerQueued:queued-1").assertCountEquals(0)
         compose.onNodeWithText("排队").assertIsNotEnabled()
         compose.onNodeWithContentDescription("发送").assertIsNotEnabled()
         compose.onNodeWithText("当前电脑端不支持排队，请更新电脑端").assertIsDisplayed()

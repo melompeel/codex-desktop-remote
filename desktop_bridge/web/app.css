@@ -81,6 +81,10 @@ summary { font-size: 14px; cursor: pointer; padding: 6px 0 }
 .actions #attach { font-size: 22px; min-width: 36px; padding: 0 }
 #settings { flex-shrink: 1; border: none; color: var(--muted) }
 #queue,#files { max-height: 105px; overflow: auto }
+.queued-message { display: flex; align-items: center; gap: 4px; padding-left: 6px }
+.queued-message span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.queued-message button { border: none; padding: 6px 9px; font-size: 14px; color: var(--muted) }
+.queued-message .steer-queued { color: var(--accent); background: var(--tint) }
 #queue button,#files button { max-width: 100%; display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
 input,select,textarea,label { width: 100%; display: block }
 label { margin-top: 12px; margin-bottom: 5px; font-weight: 550 }

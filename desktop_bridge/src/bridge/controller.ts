@@ -76,6 +76,7 @@ export interface CodexControlPort {
     threadId: string,
     messages: Array<Record<string, unknown>>,
   ): Promise<IpcFrame>;
+  steerQueuedMessage?(threadId: string, messageId: string, expectedQueueHash: string, expectedTurnId: string): Promise<void>;
   respondToApproval(
     threadId: string,
     requestId: string,
@@ -234,6 +235,7 @@ export class BridgeController {
       ),
       deliveries: this.control.setQueuedFollowUps ? ["auto", "start", "steer", "queue"] : ["auto", "start", "steer"],
       queue: Boolean(this.control.setQueuedFollowUps),
+      queueSteer: Boolean(this.control.steerQueuedMessage),
       modelSettings: Boolean(this.control.updateThreadSettings && this.catalog?.listModels),
       diff: true,
       attachments: {
@@ -631,6 +633,15 @@ export class BridgeController {
       threadId,
     );
     return { delivery, clientUserMessageId };
+  }
+
+  async steerQueuedMessage(threadId: string, messageId: string, expectedQueueHash: string, expectedTurnId: string) {
+    const control = this.control;
+    if (!control.steerQueuedMessage) throw new Error("queue-steer-unavailable");
+    if (!expectedQueueHash) throw new Error("expected-queue-hash-required");
+    if (!expectedTurnId) throw new Error("expected-turn-id-required");
+    await control.steerQueuedMessage(threadId, messageId, expectedQueueHash, expectedTurnId);
+    this.store.appendEvent("task.queued_message_steered", { messageId }, threadId);
   }
 
   async cancelQueuedMessage(

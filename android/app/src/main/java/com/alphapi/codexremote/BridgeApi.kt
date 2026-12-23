@@ -158,6 +158,16 @@ class BridgeApi(
             json.decodeFromString(response.body!!.string())
         }
 
+    suspend fun steerQueuedMessage(threadId: String, messageId: String, expectedQueueHash: String, expectedTurnId: String) {
+        val path = "/v1/tasks/${encodePathSegment(threadId)}/queue/${encodePathSegment(messageId)}/steer"
+        val body = json.encodeToString(buildJsonObject {
+            put("expectedQueueHash", expectedQueueHash)
+            put("expectedTurnId", expectedTurnId)
+            put("idempotencyKey", UUID.randomUUID().toString())
+        })
+        execute<Unit>("POST", path, body) { }
+    }
+
     suspend fun cancelQueuedMessage(threadId: String, messageId: String, expectedQueueHash: String) {
         val idempotencyKey = UUID.randomUUID().toString()
         val path = queueDeletePath(threadId, messageId, expectedQueueHash, idempotencyKey)

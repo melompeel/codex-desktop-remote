@@ -59,6 +59,7 @@ function controls(c) {
   $("settings").textContent = [c.task.settings?.model, c.task.settings?.effort].filter(Boolean).join(" · ") || "模型";
   $("stop").hidden = !turn;
   const paused = c.queue?.messages.some(m => m.paused);
+  const steering = c.queue?.messages.some(m => m.steering);
   $("enqueue").hidden = !turn || !c.queue || paused || !!c.draft.files.length;
   $("attach").hidden = !capabilities.attachments?.enabled;
   $("files").replaceChildren(...c.draft.files.map(file => button(file.name + " ×", async () => {
@@ -66,12 +67,29 @@ function controls(c) {
     c.draft.files = c.draft.files.filter(other => other !== file);
     if (current === c) controls(c);
   })));
-  $("queue").replaceChildren(...(c.queue?.messages || []).map(m => button((paused ? "已暂停，点此移除 · " : "取消排队 · ") + m.text, async () => {
-    if (!confirm("取消这条排队消息？")) return;
-    await api(c.path + "/queue/" + encodeURIComponent(m.id) + "?expectedQueueHash=" + encodeURIComponent(c.queue.hash), "DELETE");
-    await refresh();
-  })));
+  $("queue").replaceChildren(...(c.queue?.messages || []).map(m => {
+    const row = node("div", "", "queued-message");
+    const path = c.path + "/queue/" + encodeURIComponent(m.id);
+    const expectedQueueHash = c.queue.hash;
+    row.append(node("span", (paused ? "已暂停 · " : "") + m.text));
+    if (turn && capabilities.queueSteer && !paused) {
+      row.append(button(m.steering ? "引导中" : "引导", () => withBusy(c, async () => {
+        await api(path + "/steer", "POST", { expectedQueueHash, expectedTurnId: turn, idempotencyKey: uuid() });
+        await refresh();
+      }), "steer-queued"));
+    }
+    row.append(button(paused ? "移除" : "取消", async () => {
+      if (!confirm("取消这条排队消息？")) return;
+      await withBusy(c, async () => {
+        await api(path + "?expectedQueueHash=" + encodeURIComponent(expectedQueueHash), "DELETE");
+        await refresh();
+      });
+    }));
+    for (const el of row.querySelectorAll("button")) el.disabled = c.busy || !c.ready || steering;
+    return row;
+  }));
   for (const id of ["send","enqueue","stop","attach","settings","message"]) $(id).disabled = c.busy || !c.ready;
+  if (steering) $("enqueue").disabled = true;
 }
 
 function renderHistory(c, prepend = false) {

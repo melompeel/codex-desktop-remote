@@ -13,8 +13,8 @@ android {
         applicationId = "com.alphapi.codexremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "0.7.9"
+        versionCode = 39
+        versionName = "0.7.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

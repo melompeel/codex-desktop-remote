@@ -125,8 +125,16 @@ describe("Shared Desktop App Server", () => {
       params: { threadId: "q", turn: { id, status } },
     });
     const starts: string[] = [];
+    const steers: Array<{ text: string; turn: string }> = [];
     relay.on("message", data => {
       const request = JSON.parse(data.toString());
+      if (request.method === "turn/steer") {
+        const text = request.params.input[0].text;
+        steers.push({ text, turn: request.params.expectedTurnId });
+        if (text === "finish") turn("initial", "completed");
+        send(text === "reject" ? { id: request.id, error: { code: -32600 } } : { id: request.id, result: {} });
+        return;
+      }
       if (request.method !== "turn/start") return;
       const text = request.params.input[0].text;
       starts.push(text);
@@ -145,8 +153,49 @@ describe("Shared Desktop App Server", () => {
     const add = (text: string, hash = queue().hash) => bridge.sendMessage("q", text, {
       delivery: "queue", expectedQueueHash: hash,
     });
-    return { starts, turn, bridge, queue, add, relay, store };
+    const promote = (id: string, hash = queue().hash, turnId = "initial") =>
+      bridge.steerQueuedMessage("q", id, hash, turnId);
+    return { starts, steers, promote, turn, bridge, queue, add, relay, store };
   }
+
+  it("steers only the selected queue item and preserves the remaining order", async () => {
+    const { starts, steers, promote, turn, bridge, queue, add } = await queueSession();
+    expect(bridge.capabilities.queueSteer).toBe(true);
+    await add("first");
+    const id = (await add("middle")).queuedMessageId!;
+    const stale = queue().hash;
+    await add("last");
+    await expect(promote(id, stale)).rejects.toThrow("queue-hash-conflict");
+    await expect(promote(id, queue().hash, "previous")).rejects.toThrow("stale-turn-id");
+    await expect(promote("missing")).rejects.toThrow("queued-message-not-found");
+    const pending = promote(id);
+    await expect(promote(id)).rejects.toThrow("queue-steer-in-progress");
+    await pending;
+    expect(steers).toEqual([{ text: "middle", turn: "initial" }]);
+    expect(queue().messages.map(m => m.text)).toEqual(["first", "last"]);
+    turn("initial", "completed");
+    await vi.waitFor(() => expect(starts).toEqual(["first"]));
+    expect(queue().messages.map(m => m.text)).toEqual(["last"]);
+  });
+
+  it("keeps the original queue on an explicit steer rejection", async () => {
+    const { queue, add, promote } = await queueSession();
+    const id = (await add("reject")).queuedMessageId!;
+    await add("later");
+    const original = queue();
+    await expect(promote(id)).rejects.toThrow("desktop-app-server-request-failed");
+    expect(queue()).toEqual(original);
+  });
+
+  it("does not start the promoted item again when completion precedes the steer reply", async () => {
+    const { starts, steers, queue, add, promote } = await queueSession();
+    const id = (await add("finish")).queuedMessageId!;
+    await add("later");
+    await promote(id);
+    await vi.waitFor(() => expect(starts).toEqual(["later"]));
+    expect(steers).toEqual([{ text: "finish", turn: "initial" }]);
+    expect(queue().messages).toEqual([]);
+  });
 
   it("runs one queued text per successful turn, with cancellation and duplicate completion protection", async () => {
     const { starts, turn, bridge, queue, add, relay, store } = await queueSession();

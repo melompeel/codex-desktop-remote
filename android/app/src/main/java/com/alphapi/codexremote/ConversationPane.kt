@@ -151,6 +151,7 @@ internal fun TaskConversationPane(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onCancelQueued: (String) -> Unit,
+    onSteerQueued: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onAttachmentsSelected: (List<Uri>) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -174,6 +175,7 @@ internal fun TaskConversationPane(
     val effectiveDelivery = effectiveDeliveryFor(task.status, deliveryMode)
     val queueSupported = capabilities.queue && capabilities.explicitDelivery
     val queuePaused = queued.any { it.paused }
+    val queueBusy = queued.any { it.steering }
 
     Column(Modifier.fillMaxSize()) {
         taskConnectionPresentation(task.ownerAvailable, activating, syncing, ipcConnected)?.let {
@@ -206,7 +208,14 @@ internal fun TaskConversationPane(
             }
         }
         if (queued.isNotEmpty()) {
-            QueuedFollowUps(queued, canWrite, onCancelQueued)
+            QueuedFollowUps(
+                queued = queued,
+                canWrite = canWrite && queueReady && !sending && !stopping && !queueBusy,
+                onCancel = onCancelQueued,
+                onSteer = onSteerQueued.takeIf {
+                    active && task.activeTurnId != null && capabilities.queueSteer && queueSupported && !queuePaused
+                },
+            )
         }
         MessageComposer(
             value = draft,
@@ -214,14 +223,14 @@ internal fun TaskConversationPane(
             deliveryMode = effectiveDelivery,
             active = active,
             queueSupported = queueSupported,
-            queueReady = queueReady && !queuePaused,
+            queueReady = queueReady && !queuePaused && !queueBusy,
             queuePaused = queuePaused,
             attachmentsSupported = capabilities.attachments.enabled,
             attachments = attachments,
             canSend = canWrite && !sending && (draft.isNotBlank() || attachments.isNotEmpty()) &&
                 attachments.none { it.uploadState != AttachmentUploadState.READY } &&
                 (effectiveDelivery != DeliveryMode.STEER || task.activeTurnId != null || !capabilities.explicitDelivery) &&
-                (effectiveDelivery != DeliveryMode.QUEUE || (attachments.isEmpty() && queueSupported && queueReady && !queuePaused)),
+                (effectiveDelivery != DeliveryMode.QUEUE || (attachments.isEmpty() && queueSupported && queueReady && !queuePaused && !queueBusy)),
             sending = sending,
             stopping = stopping,
             canStop = canWrite && active,
@@ -262,6 +271,7 @@ private fun QueuedFollowUps(
     queued: List<QueuedFollowUpDto>,
     canWrite: Boolean,
     onCancel: (String) -> Unit,
+    onSteer: ((String) -> Unit)?,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState())
@@ -277,7 +287,17 @@ private fun QueuedFollowUps(
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    IconButton(onClick = { onCancel(message.id) }, enabled = canWrite, modifier = Modifier.size(36.dp)) {
+                    if (onSteer != null) {
+                        TextButton(
+                            onClick = { onSteer(message.id) },
+                            enabled = canWrite,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.testTag("steerQueued:${message.id}"),
+                        ) {
+                            Text(if (message.steering) "引导中" else "引导")
+                        }
+                    }
+                    IconButton(onClick = { onCancel(message.id) }, enabled = canWrite, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Default.Close, "取消排队消息", modifier = Modifier.size(17.dp))
                     }
                 }

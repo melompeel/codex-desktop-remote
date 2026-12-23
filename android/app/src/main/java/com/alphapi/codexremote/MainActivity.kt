@@ -991,6 +991,11 @@ private fun TasksPane(
         onSend = { repository.sendDraft(selected.threadId) },
         onStop = { repository.interrupt(selected.threadId) },
         onCancelQueued = { repository.cancelQueuedMessage(selected.threadId, it) },
+        onSteerQueued = { messageId ->
+            val turn = selected.activeTurnId
+            val hash = state.queueHashByThread[selected.threadId]
+            if (turn != null && hash != null) repository.steerQueuedMessage(selected.threadId, messageId, turn, hash)
+        },
         onOpenSettings = { onOpenSettings(selected.threadId) },
         onAttachmentsSelected = { repository.addAttachments(selected.threadId, it) },
         onRemoveAttachment = { repository.removeAttachment(selected.threadId, it) },

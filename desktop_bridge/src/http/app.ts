@@ -566,6 +566,25 @@ export function createBridgeApp(
     }
   });
 
+  app.post("/v1/tasks/:threadId/queue/:messageId/steer", async (request, reply) => {
+    const threadId = routeParam(request, "threadId");
+    const messageId = routeParam(request, "messageId");
+    const body = asRecord(request.body);
+    const key = readString(body?.idempotencyKey) ?? requiredRequestId(request);
+    const scope = `${authenticatedDevice(request).deviceId}:queue-steer:${threadId}:${messageId}`;
+    const claim = dependencies.store.beginIdempotent(scope, key);
+    if (claim.replayed) return reply.code(200).send({ ok: true, replayed: true });
+    try {
+      await dependencies.controller.steerQueuedMessage(threadId, messageId,
+        readString(body?.expectedQueueHash) ?? "", readString(body?.expectedTurnId) ?? "");
+      dependencies.store.completeIdempotent(scope, key, {});
+      return reply.code(200).send({ ok: true });
+    } catch (error) {
+      dependencies.store.releaseIdempotent(scope, key);
+      throw error;
+    }
+  });
+
   app.delete("/v1/tasks/:threadId/queue/:messageId", async (request, reply) => {
     const threadId = routeParam(request, "threadId");
     const messageId = routeParam(request, "messageId");

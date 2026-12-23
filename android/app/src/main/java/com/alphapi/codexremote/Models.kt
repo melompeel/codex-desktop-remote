@@ -163,6 +163,7 @@ data class RemoteCapabilitiesDto(
     val taskActivation: Boolean = false,
     val deliveries: List<String> = listOf("auto"),
     val queue: Boolean = false,
+    val queueSteer: Boolean = false,
     val modelSettings: Boolean = false,
     val diff: Boolean = false,
     val attachments: AttachmentCapabilitiesDto = AttachmentCapabilitiesDto(),
@@ -191,6 +192,7 @@ data class QueuedFollowUpDto(
     val createdAt: Long? = null,
     val attachmentIds: List<String> = emptyList(),
     val paused: Boolean = false,
+    val steering: Boolean = false,
 )
 
 @Serializable

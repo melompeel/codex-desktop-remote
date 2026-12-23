@@ -253,6 +253,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     const session = this.requireSession();
     const current = this.store.getQueue(threadId);
     if (!session.threads.has(threadId) || !current) throw new Error("queue-state-unavailable");
+    if (current.messages.some(m => m.steering)) throw new Error("queue-steer-in-progress");
     if (messages.length > current.messages.length) {
       this.activeTurn(threadId);
       if (current.messages.some(m => m.paused)) throw new Error("queue-paused");
@@ -261,10 +262,45 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     return success();
   }
 
+  async steerQueuedMessage(threadId: string, messageId: string, expectedQueueHash: string, expectedTurnId: string) {
+    const session = this.requireSession();
+    const { messages } = this.store.assertQueueHash(threadId, expectedQueueHash);
+    if (messages.some(m => m.steering)) throw new Error("queue-steer-in-progress");
+    if (messages.some(m => m.paused)) throw new Error("queue-paused");
+    const selected = messages.find(m => m.id === messageId);
+    if (!selected) throw new Error("queued-message-not-found");
+    if (this.activeTurn(threadId) !== expectedTurnId) throw new Error("stale-turn-id");
+
+    // Reserve the item before writing. A completion can arrive before the RPC reply.
+    const pending = this.store.applyQueueSnapshot(threadId,
+      messages.map(m => m === selected ? { ...m, steering: true } : m));
+    let accepted = false;
+    let rejected = false;
+    try {
+      await this.call(session, { method: "turn/steer", params: {
+        threadId, expectedTurnId, input: turnInput(selected.text, {}),
+      } });
+      accepted = true;
+    } catch (error) {
+      rejected = error instanceof Error && error.message === "desktop-app-server-request-failed";
+      throw error;
+    } finally {
+      // Never restore a closed queue, or retry a steer with an uncertain outcome.
+      if (this.session === session && this.store.getQueue(threadId)?.hash === pending.hash) {
+        const last = array(session.threads.get(threadId)?.turns).at(-1);
+        const status = last?.id === expectedTurnId ? last.status : "interrupted";
+        const remaining = accepted ? messages.filter(m => m !== selected) : messages;
+        const pause = !accepted && (!rejected || status !== "inProgress");
+        this.store.applyQueueSnapshot(threadId, pause ? remaining.map(m => ({ ...m, paused: true })) : remaining);
+        if (accepted && status !== "inProgress") this.advanceQueue(session, threadId, status);
+      }
+    }
+  }
+
   private advanceQueue(session: DesktopSession, threadId: string, status: unknown): void {
     const messages = this.store.getQueue(threadId)?.messages ?? [];
     const [head, ...rest] = messages;
-    if (!head || head.paused) return;
+    if (!head || head.paused || messages.some(m => m.steering)) return;
     if (status !== "completed") {
       this.store.applyQueueSnapshot(threadId, messages.map(m => ({ ...m, paused: true })));
       return;

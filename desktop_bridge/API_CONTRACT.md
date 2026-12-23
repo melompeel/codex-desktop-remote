@@ -242,6 +242,14 @@ A queue response also includes the predicted replacement `queueHash`.
 
 Cancel with
 `DELETE /v1/tasks/:threadId/queue/:messageId?expectedQueueHash=<hash>&idempotencyKey=<id>`.
+When `capabilities.queueSteer` is true, use
+`POST /v1/tasks/:threadId/queue/:messageId/steer` with `expectedQueueHash`,
+`expectedTurnId` and an `idempotencyKey` to steer a queued message into the
+running turn. The server uses the stored text. While the selected entry has
+`steering: true`, queue edits and automatic dispatch wait for the outcome.
+Success removes only that entry. A rejection during the same running turn
+restores its position. An uncertain result pauses the queue to prevent replay.
+
 The IPC owner broadcasts the authoritative replacement queue after either mutation.
 In shared App Server mode the Bridge keeps the phone queue in memory per live
 thread. Each successful completion of the current turn starts one queued

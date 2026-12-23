@@ -676,6 +676,38 @@ class RemoteRepository private constructor(context: Context) {
         }
     }
 
+    fun steerQueuedMessage(threadId: String, messageId: String, turnId: String, queueHash: String) {
+        val bridge = api ?: return
+        val state = mutableState.value
+        if (threadId in state.sendingThreads || !state.capabilities.queueSteer) return
+        if (state.queueHashByThread[threadId] != queueHash ||
+            state.tasks.none { it.threadId == threadId && it.activeTurnId == turnId }
+        ) {
+            update { it.copy(error = "轮次或队列已更新，请确认后重试") }
+            refresh()
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            update { it.copy(sendingThreads = it.sendingThreads + threadId, error = null) }
+            try {
+                bridge.steerQueuedMessage(threadId, messageId, queueHash, turnId)
+                if (api === bridge) refreshNow()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (api === bridge) {
+                    if (isAuthorizationFailure(error)) recordError(error)
+                    else {
+                        update { it.copy(error = "未确认引导结果，请核对对话和队列") }
+                        refresh()
+                    }
+                }
+            } finally {
+                update { it.copy(sendingThreads = it.sendingThreads - threadId) }
+            }
+        }
+    }
+
     fun cancelQueuedMessage(threadId: String, messageId: String) {
         val expectedHash = mutableState.value.queueHashByThread[threadId] ?: return
         scope.launch {

@@ -820,6 +820,22 @@ describe("Bridge HTTP API", () => {
     expect(queue.statusCode).toBe(200);
     expect(queue.json()).toMatchObject({ queue: { hash: initial.hash, messages: [{ id: "queued-1" }] } });
 
+    const steerPath = queuePath + "/queued-1/steer";
+    const steerBody = JSON.stringify({
+      expectedQueueHash: initial.hash, expectedTurnId: "turn-1", idempotencyKey: "promote-1",
+    });
+    for (const id of ["promote-request-1", "promote-request-2"]) {
+      const result = await app.inject({
+        method: "POST", url: steerPath, payload: steerBody,
+        headers: { ...signedHeaders(token, "POST", steerPath, steerBody, id), "content-type": "application/json" },
+      });
+      expect(result.statusCode).toBe(200);
+      if (id === "promote-request-2") expect(result.json().replayed).toBe(true);
+    }
+    expect(control.calls.filter(([name]) => name === "steerQueued")).toEqual([
+      ["steerQueued", "thread-1", "queued-1", initial.hash, "turn-1"],
+    ]);
+
     const messagePath = "/v1/tasks/thread-1/messages";
     const messageBody = JSON.stringify({
       text: "下一条",
@@ -1276,6 +1292,9 @@ class ApiFakeControl implements CodexControlPort {
     settings: { model: string; effort: string },
   ): Promise<IpcFrame> {
     this.calls.push(["settings", threadId, settings]); return ok();
+  }
+  async steerQueuedMessage(threadId: string, messageId: string, hash: string, turnId: string) {
+    this.calls.push(["steerQueued", threadId, messageId, hash, turnId]);
   }
   async setQueuedFollowUps(
     threadId: string,
