@@ -186,6 +186,11 @@ Android 上的审批、回答请求和完成提醒通知都携带对应任务位
 - [Bridge API](./desktop_bridge/API_CONTRACT.md)
 - [Windows 管理器说明](./windows_launcher/WINDOWS_README.txt)
 
+## v0.7.15 Windows 更新限流修复
+
+- 检查更新遇到 GitHub 403 或 429 时，管理器会自动从本仓库的正式发布页查找 Windows 安装包，在等待期间暂停请求更新接口。
+- 如果发布页也不可用，或下载受限，可点击「手动下载」。旧版已经提示 `403 rate limit exceeded` 的电脑，请先从 [GitHub Releases](https://github.com/melompeel/codex-desktop-remote/releases/latest) 下载一次新版 Windows ZIP。
+
 ## v0.7.14 网页消息同步修复
 
 - 电脑确认收到消息后，同一对话的其他网页也能看到你发出的内容，包括「引导」和实际发出的排队消息。仍在排队或发送失败的消息不会提前出现在对话里。

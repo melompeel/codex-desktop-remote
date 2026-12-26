@@ -186,6 +186,9 @@
                         <StackPanel>
                             <TextBlock Text="软件更新" FontSize="14" FontWeight="SemiBold" />
                             <TextBlock x:Name="UpdateStatusText" Text="当前已安装版本" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            <TextBlock x:Name="ManualUpdateLink" Visibility="Collapsed" Margin="0,4,0,0">
+                                <Hyperlink NavigateUri="https://github.com/melompeel/codex-desktop-remote/releases/latest" RequestNavigate="Link_RequestNavigate">手动下载</Hyperlink>
+                            </TextBlock>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="CheckUpdateButton" Content="检查更新" Click="CheckUpdate_Click" Margin="8,0,0,0" />

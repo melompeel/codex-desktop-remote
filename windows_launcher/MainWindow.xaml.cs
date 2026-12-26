@@ -469,6 +469,7 @@ public partial class MainWindow : Window
         try
         {
             _availableUpdate = await _updateService.CheckAsync(CurrentVersion);
+            ManualUpdateLink.Visibility = Visibility.Collapsed;
             _downloadedUpdatePath = null;
             OpenUpdateButton.Visibility = Visibility.Collapsed;
             if (_availableUpdate is null)
@@ -487,6 +488,7 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             UpdateStatusText.Text = "暂时无法检查更新";
+            ManualUpdateLink.Visibility = Visibility.Visible;
             AppendLog($"检查更新失败：{error.Message}");
             if (interactive)
                 MessageBox.Show(this, error.Message, "软件更新",
@@ -518,6 +520,7 @@ public partial class MainWindow : Window
                 UpdateStatusText.Text = $"正在下载 v{update.Version} · {value}%";
             });
             _downloadedUpdatePath = await _updateService.DownloadAsync(update, progress);
+            ManualUpdateLink.Visibility = Visibility.Collapsed;
             UpdateStatusText.Text = $"v{update.Version} 已下载。打开文件位置，解压到新目录后从托盘退出旧管理器，再运行新版。";
             DownloadUpdateButton.Visibility = Visibility.Collapsed;
             OpenUpdateButton.Visibility = Visibility.Visible;
@@ -526,6 +529,7 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             UpdateStatusText.Text = $"v{update.Version} 下载失败，可重试";
+            ManualUpdateLink.Visibility = Visibility.Visible;
             AppendLog($"下载更新失败 v{update.Version} · {error.GetType().Name} 0x{error.HResult:X8}");
             DownloadUpdateButton.IsEnabled = true;
             MessageBox.Show(this, error.Message, "下载更新",
