@@ -111,11 +111,17 @@ describe("Shared Desktop App Server", () => {
     await vi.waitFor(() => expect(store.listApprovals()).toHaveLength(1));
     const details = await bridge.getTaskDetail("thread-1");
     expect(details.items).toContainEqual(expect.objectContaining({ text: "Hello world" }));
+    expect(details.items.map(item => item.text)).toEqual(["From phone", "Hello world"]);
     expect(received).toContainEqual(expect.objectContaining({ method: "turn/started" }));
     expect(received).not.toContainEqual(expect.objectContaining({ id: expect.stringMatching(/^codex-remote:/) }));
     await expect(bridge.sendMessage("thread-1", "Follow-up", {
       delivery: "steer", expectedTurnId: "turn-1",
     })).resolves.toMatchObject({ delivery: "steer" });
+    expect((await bridge.getTaskDetail("thread-1")).items.map(item => item.text))
+      .toEqual(["From phone", "Hello world", "Follow-up"]);
+    await bridge.follow("thread-1");
+    expect((await bridge.getTaskDetail("thread-1")).items.filter(item => item.kind === "user").map(item => item.text))
+      .toEqual(["From phone", "Follow-up"]);
     await bridge.respondToApproval("33", "decline", "phone");
     send({ id: 33, result: { decision: "accept" } });
     await bridge.interrupt("thread-1", "turn-1");
@@ -142,9 +148,16 @@ describe("Shared Desktop App Server", () => {
       params: { threadId: "q", turn: { id, status } },
     });
     const starts: string[] = [];
+    const clientIds: string[] = [];
     const steers: Array<{ text: string; turn: string }> = [];
     relay.on("message", data => {
       const request = JSON.parse(data.toString());
+      if (request.method === "thread/items/list") {
+        send({ id: request.id, result: { data: [], nextCursor: null } });
+        return;
+      }
+      if (request.method === "turn/start" || request.method === "turn/steer")
+        clientIds.push(request.params.clientUserMessageId);
       if (request.method === "turn/steer") {
         const text = request.params.input[0].text;
         steers.push({ text, turn: request.params.expectedTurnId });
@@ -157,7 +170,7 @@ describe("Shared Desktop App Server", () => {
       starts.push(text);
       if (text === "reject") send({ id: request.id, error: { code: -32600 } });
       else {
-        send({ id: request.id, result: {} });
+        send({ id: request.id, result: { turn: { id: "next-" + starts.length, status: "inProgress", items: [] } } });
         turn("next-" + starts.length);
       }
     });
@@ -172,8 +185,67 @@ describe("Shared Desktop App Server", () => {
     });
     const promote = (id: string, hash = queue().hash, turnId = "initial") =>
       bridge.steerQueuedMessage("q", id, hash, turnId);
-    return { starts, steers, promote, turn, bridge, queue, add, relay, store };
+    return { starts, steers, promote, turn, bridge, queue, add, relay, store, send, clientIds };
   }
+
+  it("shows accepted inputs exactly once across delayed events, repeated text and completion", async () => {
+    const { bridge, send, clientIds, store } = await queueSession();
+    const users = async () => (await bridge.getTaskDetail("q")).items.filter(i => i.kind === "user");
+    const first = await bridge.sendMessage("q", "again");
+    const second = await bridge.sendMessage("q", "again");
+    const before = await users();
+    expect(before.map(i => i.text)).toEqual(["again", "again"]);
+    expect(clientIds).toEqual([first.clientUserMessageId, second.clientUserMessageId]);
+    const official = { id: "actual", clientId: clientIds[1], type: "userMessage", content: [{ type: "text", text: "again" }] };
+    for (const method of ["item/started", "item/completed"]) {
+      send({ method, params: { threadId: "q", turnId: "initial", item: official } });
+    }
+    send({ method: "turn/completed", params: { threadId: "q", turn: {
+      id: "initial", status: "completed", items: [official, { id: "reply", type: "agentMessage", text: "answer" }],
+    } } });
+    await vi.waitFor(() => expect(store.readThread("q")?.state.turns).toContainEqual(
+      expect.objectContaining({ status: "completed" }),
+    ));
+    expect((await users()).map(i => i.id)).toEqual(before.map(i => i.id));
+  });
+
+  it("keeps a steer after its anchor when older items and an untagged echo arrive late", async () => {
+    const { bridge, send, store } = await queueSession();
+    const item = (id: string, text: string) => ({ id, type: "agentMessage", text });
+    const snapshot = (items: object[]) => send({ method: "turn/started", params: {
+      threadId: "q", turn: { id: "initial", status: "inProgress", items },
+    } });
+    const texts = async () => (await bridge.getTaskDetail("q")).items.map(i => i.text);
+    const anchor = item("a", "first reply");
+    snapshot([anchor]);
+    await vi.waitFor(async () => expect(await texts()).toEqual(["first reply"]));
+    await bridge.sendMessage("q", "follow-up");
+    const earlier = { id: "old", type: "userMessage", content: [{ type: "text", text: "follow-up" }] };
+    const later = item("b", "second reply");
+    snapshot([earlier, anchor, later]);
+    await vi.waitFor(async () => expect(await texts()).toContain("second reply"));
+    const expected = ["follow-up", "first reply", "follow-up", "second reply"];
+    expect(await texts()).toEqual(expected);
+    const revision = store.readThread("q")!.revision;
+    snapshot([earlier, anchor, later, { ...earlier, id: "late", clientId: null }]);
+    await vi.waitFor(() => expect(store.readThread("q")!.revision).toBeGreaterThan(revision));
+    expect(await texts()).toEqual(expected);
+  });
+
+  it("shows queued inputs only after dispatch or steering, never on rejection", async () => {
+    const { bridge, add, promote, queue, starts, turn } = await queueSession();
+    const users = async () => (await bridge.getTaskDetail("q")).items.filter(i => i.kind === "user").map(i => i.text);
+    await expect(bridge.sendMessage("q", "reject")).rejects.toThrow("desktop-app-server-request-failed");
+    await add("later");
+    const id = (await add("now")).queuedMessageId!;
+    expect(await users()).toEqual([]);
+    await promote(id);
+    expect(await users()).toEqual(["now"]);
+    turn("initial", "completed");
+    await vi.waitFor(async () => expect(await users()).toEqual(["now", "later"]));
+    expect(starts).toEqual(["later"]);
+    expect(queue().messages).toEqual([]);
+  });
 
   it("steers only the selected queue item and preserves the remaining order", async () => {
     const { starts, steers, promote, turn, bridge, queue, add } = await queueSession();

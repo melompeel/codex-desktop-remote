@@ -40,7 +40,16 @@ interface DesktopSession {
   threads: Map<string, Json>;
   historyReads: Map<string, Promise<IpcFrame>>;
   historyCursors: Map<string, string | null>;
+  accepted: Map<string, Map<string, AcceptedInput[]>>;
 }
+
+type AcceptedInput = {
+  clientId: string;
+  content: Json[];
+  position: number;
+  afterId?: string;
+  serverId?: string;
+};
 
 interface DesktopTransport {
   forward(raw: string): void;
@@ -252,18 +261,48 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
 
   async startTurn(threadId: string, text: string, options: TurnMessageOptions = {}): Promise<IpcFrame> {
     await this.discoverOwner(threadId);
-    await this.issueTurn(this.requireSession(), threadId, text, options);
+    await this.submitInput(this.requireSession(), threadId, text, options);
     return success();
   }
 
-  private issueTurn(session: DesktopSession, threadId: string, text: string, options: TurnMessageOptions = {}) {
+  private async submitInput(session: DesktopSession, threadId: string, text: string,
+    options: TurnMessageOptions, expectedTurnId?: string): Promise<void> {
+    const clientId = options.clientUserMessageId ?? randomUUID();
+    const input = turnInput(text, options);
+    const params = { threadId, input, clientUserMessageId: clientId };
+    const previous = expectedTurnId && array(this.store.readThread(threadId)?.state.turns)
+      .find(t => t.id === expectedTurnId);
+    const previousItems = previous ? array(previous.items) : [];
+    const afterId = previousItems.at(-1)?.id;
     const settings = record(session.threads.get(threadId)?.latestThreadSettings);
-    return this.call(session, { method: "turn/start", params: {
-      threadId,
-      input: turnInput(text, options),
-      ...(typeof settings?.model === "string" ? { model: settings.model } : {}),
-      ...(typeof settings?.effort === "string" ? { effort: settings.effort } : {}),
-    } });
+    const result = await this.call(session, expectedTurnId
+      ? { method: "turn/steer", params: { ...params, expectedTurnId } }
+      : { method: "turn/start", params: {
+        ...params,
+        ...(typeof settings?.model === "string" ? { model: settings.model } : {}),
+        ...(typeof settings?.effort === "string" ? { effort: settings.effort } : {}),
+      } });
+    // An acknowledged input is not guaranteed to be in the Desktop's event
+    // stream. Keep it in the shared timeline, never in the outbound queue.
+    const thread = session.threads.get(threadId);
+    const turn = record(result.turn);
+    const turnId = expectedTurnId ?? turn?.id;
+    if (this.session !== session || !thread || typeof turnId !== "string") return;
+    const turns = array(thread.turns);
+    if (!turns.some(t => t.id === turnId)) {
+      if (!turn || expectedTurnId) return;
+      session.threads.set(threadId, { ...thread, turns: [...turns, turn] });
+    }
+    const accepted = session.accepted.get(threadId) ?? new Map<string, AcceptedInput[]>();
+    const messages = accepted.get(turnId) ?? [];
+    if (messages.some(m => m.clientId === clientId)) return;
+    messages.push({
+      clientId, content: input, position: previousItems.length,
+      ...(typeof afterId === "string" ? { afterId } : {}),
+    });
+    accepted.set(turnId, messages);
+    session.accepted.set(threadId, accepted);
+    this.publish(session, threadId);
   }
 
   async setQueuedFollowUps(threadId: string, messages: Json[]): Promise<IpcFrame> {
@@ -296,9 +335,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     let accepted = false;
     let rejected = false;
     try {
-      await this.call(session, { method: "turn/steer", params: {
-        threadId, expectedTurnId, input: turnInput(selected.text, {}),
-      } });
+      await this.submitInput(session, threadId, selected.text, { clientUserMessageId: selected.id }, expectedTurnId);
       accepted = true;
     } catch (error) {
       rejected = error instanceof Error && error.message === "desktop-app-server-request-failed";
@@ -327,7 +364,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     // Claim exactly one entry before writing to this session. A timeout does
     // not tell us whether the server started the turn, so never retry it.
     this.store.applyQueueSnapshot(threadId, rest);
-    void this.issueTurn(session, threadId, head.text).catch(() => {
+    void this.submitInput(session, threadId, head.text, { clientUserMessageId: head.id }).catch(() => {
       if (this.session !== session || !session.threads.has(threadId)) return;
       const current = this.store.getQueue(threadId);
       if (!current) return;
@@ -337,7 +374,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
 
   async steer(threadId: string, text: string, options: TurnMessageOptions = {}): Promise<IpcFrame> {
     await this.discoverOwner(threadId);
-    await this.request("turn/steer", { threadId, expectedTurnId: this.activeTurn(threadId), input: turnInput(text, options) });
+    await this.submitInput(this.requireSession(), threadId, text, options, this.activeTurn(threadId));
     return success();
   }
 
@@ -427,6 +464,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     return {
       transport, ready: false, sandboxSetup: null, pending: new Map(), frontendCalls: new Map(),
       requests: new Map(), answered: new Set(), threads: new Map(), historyReads: new Map(), historyCursors: new Map(),
+      accepted: new Map(),
     };
   }
 
@@ -603,6 +641,7 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     }
     if (method === "thread/closed") {
       session.threads.delete(threadId);
+      session.accepted.delete(threadId);
       session.historyCursors.delete(threadId);
       for (const [id, request] of session.requests) {
         if (record(request.params)?.threadId === threadId) session.requests.delete(id);
@@ -641,7 +680,10 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     const thread = session.threads.get(threadId);
     if (!thread) return;
     const requests = [...session.requests.values()].filter((value) => record(value.params)?.threadId === threadId);
-    const state = { ...thread, requests };
+    const accepted = session.accepted.get(threadId);
+    const state = { ...thread, requests, ...(accepted ? {
+      turns: array(thread.turns).map(turn => withAcceptedInputs(turn, accepted.get(String(turn.id)))),
+    } : {}) };
     const current = this.store.readThread(threadId);
     if (current && isDeepStrictEqual(current.state, state)) return;
     this.store.publishAppServerSnapshot(threadId, state);
@@ -730,6 +772,42 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     for (const id of session.threads.keys()) this.store.removeLiveThread(id);
     this.events.emit("connection");
   }
+}
+
+// Project into a copy so a late item/completed, turn snapshot or history page
+// can replace an echo without changing its public ID or duplicating the input.
+function withAcceptedInputs(turn: Json, messages?: AcceptedInput[]): Json {
+  if (!messages?.length) return turn;
+  const items = array(turn.items);
+  let nextPosition = 0;
+  for (const message of messages) {
+    // History pages may have been prepended since submission.
+    const anchor = message.afterId ? items.findIndex(item => item.id === message.afterId) : -1;
+    const position = Math.max(nextPosition, anchor >= 0 ? anchor + 1 : message.position);
+    let index = items.findIndex(item => item.type === "userMessage" &&
+      (item.clientId === message.clientId || (message.serverId && item.id === message.serverId)));
+    if (index < 0 && !message.serverId) {
+      // Older servers omit clientId. Only match an unclaimed occurrence in
+      // this turn, after the items that existed when the input was sent.
+      index = items.findIndex((item, i) => i >= position &&
+        item.type === "userMessage" && !item.clientId && sameInput(item.content, message.content));
+    }
+    const official = index >= 0 ? items.splice(index, 1)[0] : undefined;
+    if (typeof official?.id === "string") message.serverId = official.id;
+    const insertAt = index >= 0 && index < position ? Math.max(nextPosition, index) : position;
+    items.splice(insertAt, 0, {
+      type: "userMessage", content: message.content, ...official,
+      id: "remote-user-" + message.clientId, clientId: message.clientId,
+    });
+    nextPosition = insertAt + 1;
+  }
+  return { ...turn, items };
+}
+
+function sameInput(content: unknown, sent: Json[]): boolean {
+  const parts = array(content);
+  return parts.length === sent.length && parts.every((part, i) =>
+    part.type === sent[i]?.type && part.text === sent[i]?.text && part.path === sent[i]?.path);
 }
 
 function mergeHistory(newestFirst: Json[], live: Json[]): Json[] {
