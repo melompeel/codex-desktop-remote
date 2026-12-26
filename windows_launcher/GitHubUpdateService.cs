@@ -53,41 +53,63 @@ public sealed class GitHubUpdateService : IDisposable
             "updates");
         Directory.CreateDirectory(directory);
         var destination = Path.Combine(directory, Path.GetFileName(update.AssetName));
-        var pending = destination + ".part";
+        using var response = await _http.GetAsync(
+            update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        var total = update.Size > 0 ? update.Size : response.Content.Headers.ContentLength ?? 0;
+        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+        return await SaveDownloadAsync(input, destination, total, progress, cancellationToken);
+    }
+
+    internal static async Task<string> SaveDownloadAsync(Stream input, string destination, long total,
+        IProgress<int>? progress, CancellationToken cancellationToken)
+    {
+        var pending = $"{destination}.{Guid.NewGuid():N}.part";
         try
         {
-            using var response = await _http.GetAsync(
-                update.DownloadUrl,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var total = response.Content.Headers.ContentLength ?? update.Size;
-            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-            await using var output = new FileStream(
-                pending,
-                FileMode.Create,
-                FileAccess.Write,
-                FileShare.None,
-                81920,
-                useAsync: true);
-            var buffer = new byte[81920];
             long received = 0;
-            while (true)
+            // Windows cannot rename a file while our FileShare.None handle is open.
+            await using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 81920, useAsync: true))
             {
-                var count = await input.ReadAsync(buffer, cancellationToken);
-                if (count == 0) break;
-                await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
-                received += count;
-                if (total > 0) progress?.Report((int)Math.Clamp(received * 100 / total, 0, 100));
+                var buffer = new byte[81920];
+                var lastPercent = 0;
+                while (true)
+                {
+                    var count = await input.ReadAsync(buffer, cancellationToken);
+                    if (count == 0) break;
+                    await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+                    received += count;
+                    if (total <= 0) continue;
+                    var percent = (int)Math.Min(received * 100 / total, 99);
+                    if (percent <= lastPercent) continue;
+                    lastPercent = percent;
+                    progress?.Report(percent);
+                }
             }
-            await output.FlushAsync(cancellationToken);
-            File.Move(pending, destination, overwrite: true);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (received == 0 || (total > 0 && received != total))
+                throw new InvalidDataException("更新包大小与发布信息不符，请重新下载。");
+            try
+            {
+                File.Move(pending, destination, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException &&
+                (error.HResult & 0xffff) is 5 or 32 or 33 && File.Exists(destination))
+            {
+                // Explorer or another program still has the previous ZIP open.
+                destination = Path.ChangeExtension(destination, $"{Guid.NewGuid():N}.zip");
+                File.Move(pending, destination);
+            }
             progress?.Report(100);
             return destination;
         }
         finally
         {
-            if (File.Exists(pending)) File.Delete(pending);
+            // Cleanup must not hide a download or cancellation error.
+            try { File.Delete(pending); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 

@@ -16,6 +16,8 @@ Thumbs.db
 /windows_launcher/desktop_dispatcher/bin/
 /windows_launcher/desktop_dispatcher/obj/
 /windows_launcher/release/
+/tests/windows-update/bin/
+/tests/windows-update/obj/
 
 # Android and Gradle
 /android/.gradle/

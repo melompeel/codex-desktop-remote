@@ -502,7 +502,9 @@ public partial class MainWindow : Window
     private async void DownloadUpdate_Click(object sender, RoutedEventArgs e)
     {
         var update = _availableUpdate;
-        if (update is null) return;
+        if (update is null || _checkingUpdate) return;
+        _checkingUpdate = true;
+        var downloading = true;
         DownloadUpdateButton.IsEnabled = false;
         CheckUpdateButton.IsEnabled = false;
         UpdateProgressBar.Value = 0;
@@ -511,11 +513,12 @@ public partial class MainWindow : Window
         {
             var progress = new Progress<int>(value =>
             {
+                if (!downloading) return;
                 UpdateProgressBar.Value = value;
                 UpdateStatusText.Text = $"正在下载 v{update.Version} · {value}%";
             });
             _downloadedUpdatePath = await _updateService.DownloadAsync(update, progress);
-            UpdateStatusText.Text = $"v{update.Version} 已下载，关闭管理器后解压覆盖即可更新";
+            UpdateStatusText.Text = $"v{update.Version} 已下载。打开文件位置，解压到新目录后从托盘退出旧管理器，再运行新版。";
             DownloadUpdateButton.Visibility = Visibility.Collapsed;
             OpenUpdateButton.Visibility = Visibility.Visible;
             AppendLog($"Windows 更新包已下载：{Path.GetFileName(_downloadedUpdatePath)}");
@@ -523,12 +526,15 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             UpdateStatusText.Text = $"v{update.Version} 下载失败，可重试";
+            AppendLog($"下载更新失败 v{update.Version} · {error.GetType().Name} 0x{error.HResult:X8}");
             DownloadUpdateButton.IsEnabled = true;
             MessageBox.Show(this, error.Message, "下载更新",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
+            downloading = false;
+            _checkingUpdate = false;
             UpdateProgressBar.Visibility = Visibility.Collapsed;
             CheckUpdateButton.IsEnabled = true;
         }

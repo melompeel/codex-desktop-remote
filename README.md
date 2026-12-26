@@ -96,7 +96,7 @@
 - 在 Android App 左侧菜单点击“检查更新”，App 会从本项目 GitHub Releases 对比版本并下载新版 APK。
 - 下载由 Android 系统 `DownloadManager` 接管。关闭更新弹窗或把 App 切到后台不会中断下载，状态栏会显示系统下载进度。
 - 下载完成后会出现“点击安装更新”通知；点击后进入 Android 系统安装器。App 进程被系统回收后，重新打开仍能恢复下载/待安装状态。
-- Windows 管理器会在启动后静默检查更新，也可点击“检查更新”立即查询。发现新版本后可直接下载 Windows x64 ZIP，进度显示在管理器内；下载完成后关闭管理器、解压并覆盖旧目录即可。
+- Windows 管理器会在启动后静默检查更新，也可点击「检查更新」立即查询。下载后点「打开文件位置」，把 ZIP 完整解压到新目录。等手机队列处理完，从托盘退出旧管理器，再运行新版。若更换了目录，请同步修改桌面快捷方式，并在新版中重新勾选原有的登录自启选项。
 - 已安装的旧版 Windows 包如果还没有“软件更新”区域，需要先手动更新一次；之后的版本才能从管理器内检查。
 - 勾选“登录 Windows 后自动启动管理器”可在登录时启动远控服务。另一个选项“登录 Windows 后自动打开 ChatGPT”默认关闭，勾选后会在下次登录时打开新版 ChatGPT。两项可独立设置，取消勾选只会移除本管理器添加的对应启动项。
 
@@ -185,6 +185,12 @@ Android 上的审批、回答请求和完成提醒通知都携带对应任务位
 - [Bridge 说明](./desktop_bridge/README.md)
 - [Bridge API](./desktop_bridge/API_CONTRACT.md)
 - [Windows 管理器说明](./windows_launcher/WINDOWS_README.txt)
+
+## v0.7.13 Windows 更新包下载修复
+
+- 修复下载到最后提示文件被占用的问题。若旧 ZIP 正在使用，新包会另存，点「打开文件位置」即可找到它。
+- 进度到 100% 表示已核对文件大小并成功保存。下载中断或文件不完整时可以重试。
+- 旧版若无法完成下载，请从 [GitHub Releases](https://github.com/melompeel/codex-desktop-remote/releases/latest) 手动下载一次 Windows ZIP。此修复从 v0.7.13 管理器开始生效。
 
 ## v0.7.12 网页历史对话恢复
 
