@@ -1,4 +1,5 @@
 using CodexRemoteManager;
+using System.IO.Compression;
 
 // Run on Windows with: dotnet run --project tests/windows-update
 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows file sharing required.");
@@ -9,6 +10,7 @@ const string assets = """
     <a href="/melompeel/codex-desktop-remote/releases/download/v0.7.14/CodexRemote-Windows-x64-old.zip">
     <a href="/melompeel/codex-desktop-remote/releases/download/v0.7.15/CodexRemote-Android-debug.apk">
     <a href="/melompeel/codex-desktop-remote/releases/download/v0.7.15/CodexRemote-Windows-x64-v0.7.15-abcdef1.zip">
+    <clipboard-copy id="clipboard-button-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" aria-label="Copy to clipboard digest for CodexRemote-Windows-x64-v0.7.15-abcdef1.zip">
     """;
 foreach (var code in new[] { 403, 429 })
 {
@@ -29,6 +31,12 @@ foreach (var code in new[] { 403, 429 })
     }));
     var update = await service.CheckAsync(new Version("0.7.13"));
     Check(update?.AssetName == asset && update.DownloadUrl == releases + "/download/v0.7.15/" + asset);
+    UpdateInstaller.ValidateRelease(update!, new Version("0.7.13"));
+    foreach (var invalid in new[] { update! with { Digest = null }, update! with { DownloadUrl = "https://other.invalid/file" } })
+    {
+        try { UpdateInstaller.ValidateRelease(invalid, new Version("0.7.13")); Fail(); }
+        catch (InvalidDataException) { }
+    }
     Check(await service.CheckAsync(new Version("0.7.15")) is null);
     Check(apiCalls == 1 && assetCalls == 1);
     Console.WriteLine($"PASS API {code}: find the latest Windows ZIP and respect cooldown");
@@ -109,6 +117,54 @@ try
     using (File.Open(destination + ".part", FileMode.CreateNew, FileAccess.Write, FileShare.None))
         VerifyContents(await Save(bytes.Length));
     Console.WriteLine("PASS old partial file cannot block a retry");
+
+    foreach (var name in new[] { "bridge/../../escape", "bridge/C:/bad", "other.exe", "bridge/dist/index.js" })
+    {
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, true))
+            zip.CreateEntry("CodexRemote-Windows-x64-v0.7.15/" + name);
+        using var read = new ZipArchive(buffer, ZipArchiveMode.Read);
+        try { UpdateInstaller.Extract(read, Path.Combine(directory.FullName, "payload"), "0.7.15"); Fail(); }
+        catch (InvalidDataException) { }
+    }
+    Check(!File.Exists(Path.Combine(directory.FullName, "escape")));
+    Console.WriteLine("PASS unsafe entries and incomplete packages rejected");
+
+    foreach (var mode in new[] { "success", "locked", "restart-failed" })
+    {
+        var root = Path.Combine(directory.FullName, mode);
+        var work = Path.Combine(root, ".codex-update-test");
+        var payload = Path.Combine(work, "payload");
+        Directory.CreateDirectory(payload);
+        var program = Path.Combine(root, "CodexRemoteManager.exe");
+        var previous = Path.Combine(root, "WINDOWS_README.txt");
+        var extra = Path.Combine(root, "new-file");
+        var personal = Path.Combine(root, "local-data");
+        File.WriteAllText(program, "old");
+        File.WriteAllText(previous, "old");
+        File.WriteAllText(personal, "preserve");
+        foreach (var target in new[] { previous, extra, program })
+            File.WriteAllText(Path.Combine(payload, Path.GetFileName(target)), "new");
+        var launches = 0;
+        using (var held = mode == "locked" ? File.OpenRead(program) : null)
+        {
+            try
+            {
+                UpdateInstaller.Apply(root, work, () =>
+                {
+                    launches++;
+                    if (mode == "restart-failed") throw new IOException("test");
+                });
+                Check(mode == "success");
+            }
+            catch (IOException) when (mode != "success") { }
+        }
+        var expected = mode == "success" ? "new" : "old";
+        Check(launches == (mode == "locked" ? 0 : 1));
+        Check(File.ReadAllText(program) == expected && File.ReadAllText(previous) == expected);
+        Check(File.Exists(extra) == (mode == "success") && File.ReadAllText(personal) == "preserve");
+        Console.WriteLine($"PASS in-place update {mode}");
+    }
 }
 finally { directory.Delete(recursive: true); }
 

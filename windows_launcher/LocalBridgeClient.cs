@@ -33,6 +33,16 @@ public sealed class LocalBridgeClient : IDisposable
         return payload?.Pairing ?? throw new InvalidOperationException("Bridge 没有返回新的配对码。");
     }
 
+    public async Task StopForUpdateAsync(int port, int pid)
+    {
+        using var response = await _http.PostAsJsonAsync(
+            $"http://127.0.0.1:{port}/v1/local/shutdown-for-update", new { pid });
+        if (response.StatusCode == HttpStatusCode.Conflict)
+            throw new InvalidOperationException("手机还有排队或发送中的消息，或 Bridge 已切换。请处理完队列后再点「继续安装」。");
+        if (response.StatusCode != HttpStatusCode.Accepted)
+            throw new InvalidOperationException("无法确认 Bridge 队列安全，已暂停更新。请先处理排队消息，再停止 Bridge。");
+    }
+
     public async Task RequestShutdownAsync(int port, CancellationToken cancellationToken = default)
     {
         try

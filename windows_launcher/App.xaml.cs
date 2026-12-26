@@ -11,6 +11,16 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is ["--apply-update", var parent, var state] && int.TryParse(parent, out var pid))
+        {
+            try { UpdateInstaller.RunHelper(pid, state == "running"); Shutdown(0); }
+            catch (Exception error)
+            {
+                MessageBox.Show(error.Message, "Codex Remote · 更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Shutdown(1);
+            }
+            return;
+        }
         var smokeDeviceList = e.Args.Contains("--smoke-device-list", StringComparer.OrdinalIgnoreCase);
         var openCodex = !smokeDeviceList && e.Args.Contains("--open-codex", StringComparer.OrdinalIgnoreCase);
         var mutexName = smokeDeviceList
@@ -44,7 +54,13 @@ public partial class App : System.Windows.Application
         }
 
         base.OnStartup(e);
-        var window = new MainWindow(smokeDeviceList, openCodex);
+        bool? resumeBridge = null;
+        if (e.Args is ["--updated" or "--update-rolled-back", var work, var previous])
+        {
+            resumeBridge = previous == "running";
+            _ = UpdateInstaller.RemoveHelperAsync(work);
+        }
+        var window = new MainWindow(smokeDeviceList, openCodex, resumeBridge);
         if (smokeDeviceList)
         {
             try

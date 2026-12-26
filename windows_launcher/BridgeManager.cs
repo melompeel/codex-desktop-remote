@@ -102,6 +102,32 @@ public sealed class BridgeManager : IDisposable
         throw new TimeoutException("Bridge 在 20 秒内没有开始响应。");
     }
 
+    public async Task<bool> StopForUpdateAsync(int port)
+    {
+        var status = await _client.GetStatusAsync(port);
+        if (status is null)
+        {
+            if (IsPortListening(port) || _ownedProcess is { HasExited: false })
+                throw new InvalidOperationException("Bridge 暂时没有响应，未停止服务。请稍后重试。");
+            return false;
+        }
+        using var process = Process.GetProcessById(status.Bridge.Pid);
+        _ = process.Handle;
+        if (!string.Equals(process.MainModule?.FileName, FindNodeExecutable(), StringComparison.OrdinalIgnoreCase)
+            || RequiresBridgeRestart(status.Bridge.BuildId, _buildId))
+            throw new InvalidOperationException("Bridge 来自其他版本或安装目录，已暂停更新。");
+        try { await _client.StopForUpdateAsync(port, process.Id); }
+        catch (Exception error) when (error is System.Net.Http.HttpRequestException or TaskCanceledException)
+        {
+            // The listener may close before the shutdown response reaches us.
+            if (await Task.Run(() => process.WaitForExit(3000))) return true;
+            throw;
+        }
+        if (!await Task.Run(() => process.WaitForExit(15000)))
+            throw new TimeoutException("Bridge 尚未退出，已暂停更新。");
+        return true;
+    }
+
     public async Task StopAsync(int port, CancellationToken cancellationToken = default)
     {
         var status = await _client.GetStatusAsync(port, cancellationToken);

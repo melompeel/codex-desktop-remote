@@ -66,6 +66,8 @@ type IdempotencyEntry = {
 export class BridgeStore {
   private readonly threads = new Map<string, ThreadStream>();
   private readonly queues = new Map<string, ThreadQueue>();
+  private queueDispatches = 0;
+  private updating = false;
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly idempotency = new Map<string, IdempotencyEntry>();
   private readonly events: BridgeEvent[] = [];
@@ -160,6 +162,23 @@ export class BridgeStore {
     return queue ? structuredClone(queue) : null;
   }
 
+  // The head is removed before the Desktop acknowledges it. During that gap
+  // a queue can look empty even though a failed send would put the head back.
+  async dispatchQueued(send: () => Promise<void>): Promise<void> {
+    this.queueDispatches++;
+    try { await send(); }
+    finally { this.queueDispatches--; }
+  }
+
+  beginUpdateShutdown(): boolean {
+    this.pruneIdempotency();
+    if (this.updating || this.queueDispatches ||
+        [...this.queues.values()].some(queue => queue.messages.length > 0) ||
+        [...this.idempotency.values()].some(claim => claim.status === "pending")) return false;
+    this.updating = true;
+    return true;
+  }
+
   assertQueueHash(threadId: string, expectedHash: string): ThreadQueue {
     const queue = this.queues.get(threadId);
     if (!queue) throw new Error("queue-state-unavailable");
@@ -186,6 +205,7 @@ export class BridgeStore {
     idempotencyKey: string,
     ttlMs = 10 * 60_000,
   ): IdempotencyClaim {
+    if (this.updating) throw new Error("bridge-update-in-progress");
     validateIdempotencyPart(scope);
     validateIdempotencyPart(idempotencyKey);
     if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) {

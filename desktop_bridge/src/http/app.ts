@@ -285,6 +285,16 @@ export function createBridgeApp(
       }
     });
 
+    app.post("/v1/local/shutdown-for-update", async (request, reply) => {
+      if (!dependencies.requestShutdown) return reply.code(503).send({ error: "shutdown-unavailable" });
+      if (asRecord(request.body)?.pid !== process.pid)
+        return reply.code(409).send({ error: "bridge-changed" });
+      if (!dependencies.store.beginUpdateShutdown())
+        return reply.code(409).send({ error: "pending-messages" });
+      setImmediate(dependencies.requestShutdown);
+      return reply.code(202).send({ ok: true });
+    });
+
     app.post("/v1/local/shutdown", async (_request, reply) => {
       if (!dependencies.requestShutdown) {
         return reply.code(503).send({ error: "shutdown-unavailable" });

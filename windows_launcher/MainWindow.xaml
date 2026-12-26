@@ -192,7 +192,7 @@
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="CheckUpdateButton" Content="检查更新" Click="CheckUpdate_Click" Margin="8,0,0,0" />
-                            <Button x:Name="DownloadUpdateButton" Content="下载更新" Click="DownloadUpdate_Click" Margin="8,0,0,0" Visibility="Collapsed" />
+                            <Button x:Name="DownloadUpdateButton" Content="一键更新" ToolTip="下载并验证后自动退出管理器、安装并重新启动。手机连接会短暂中断。" Click="DownloadUpdate_Click" Margin="8,0,0,0" Visibility="Collapsed" />
                             <Button x:Name="OpenUpdateButton" Content="打开文件位置" Click="OpenUpdate_Click" Margin="8,0,0,0" Visibility="Collapsed" />
                         </StackPanel>
                         <ProgressBar x:Name="UpdateProgressBar" Grid.Row="1" Grid.ColumnSpan="2" Height="5" Minimum="0" Maximum="100" Margin="0,14,0,0" Visibility="Collapsed" />

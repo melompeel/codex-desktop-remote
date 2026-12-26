@@ -43,6 +43,7 @@ X-Forwarded-For header.
 - `DELETE /v1/local/devices/:deviceId` revokes one paired device without affecting the
   others.
 - `POST /v1/local/shutdown` requests a graceful Bridge shutdown.
+- `POST /v1/local/shutdown-for-update` takes the observed Bridge process ID in `{"pid":123}`. Returns 409 if the PID changed, messages are queued or in flight, or shutdown for update is already pending. Otherwise it blocks new submissions and returns 202 for graceful shutdown. Only available on the local management listener.
 
 ## Capabilities and models
 

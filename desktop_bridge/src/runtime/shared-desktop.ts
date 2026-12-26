@@ -364,7 +364,8 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     // Claim exactly one entry before writing to this session. A timeout does
     // not tell us whether the server started the turn, so never retry it.
     this.store.applyQueueSnapshot(threadId, rest);
-    void this.submitInput(session, threadId, head.text, { clientUserMessageId: head.id }).catch(() => {
+    void this.store.dispatchQueued(() =>
+      this.submitInput(session, threadId, head.text, { clientUserMessageId: head.id })).catch(() => {
       if (this.session !== session || !session.threads.has(threadId)) return;
       const current = this.store.getQueue(threadId);
       if (!current) return;

@@ -43,15 +43,16 @@ public partial class MainWindow : Window
     private WindowsUpdateInfo? _availableUpdate;
     private string? _downloadedUpdatePath;
     private bool _checkingUpdate;
+    private bool _installing;
 
-    public MainWindow(bool smokeMode = false, bool openCodex = false)
+    public MainWindow(bool smokeMode = false, bool openCodex = false, bool? resumeBridge = null)
     {
         InitializeComponent();
         ManagerVersionText.Text = VersionLabel;
         UpdateStatusText.Text = $"当前版本 v{CurrentVersion.ToString(3)}";
         Title = $"Codex Remote 管理器 {VersionLabel}";
         _settings = _settingsStore.Load();
-        _restartWhenMissing = _settings.StartBridgeOnLaunch;
+        _restartWhenMissing = resumeBridge ?? _settings.StartBridgeOnLaunch;
         PortTextBox.Text = _settings.Port.ToString();
         CloseToTrayCheckBox.IsChecked = _settings.CloseToTray;
         AutostartCheckBox.IsChecked = AutostartService.IsEnabled();
@@ -74,11 +75,13 @@ public partial class MainWindow : Window
             _countdownTimer.Start();
             if (openCodex)
                 await OpenRemoteDesktopAsync();
-            else if (_settings.StartBridgeOnLaunch)
+            else if (_restartWhenMissing)
                 await RunOperationAsync(() => _manager.StartAsync(CurrentPort));
             else
                 await RefreshStatusAsync();
-            _ = CheckForUpdatesAsync(interactive: false);
+            if (resumeBridge is null) _ = CheckForUpdatesAsync(interactive: false);
+            else if (Environment.GetCommandLineArgs().Contains("--updated"))
+                UpdateStatusText.Text = $"已成功更新到 v{CurrentVersion.ToString(3)}";
             if (openCodex || Environment.GetCommandLineArgs().Contains("--minimized", StringComparer.OrdinalIgnoreCase))
                 HideToTray(showNotice: false);
         };
@@ -122,6 +125,7 @@ public partial class MainWindow : Window
             try { port = CurrentPort; }
             catch { return; }
             var status = await _client.GetStatusAsync(port);
+            if (_installing) return;
             ApplyStatus(status);
             if (status is not null)
             {
@@ -469,6 +473,7 @@ public partial class MainWindow : Window
         try
         {
             _availableUpdate = await _updateService.CheckAsync(CurrentVersion);
+            DownloadUpdateButton.Content = "一键更新";
             ManualUpdateLink.Visibility = Visibility.Collapsed;
             _downloadedUpdatePath = null;
             OpenUpdateButton.Visibility = Visibility.Collapsed;
@@ -483,7 +488,7 @@ public partial class MainWindow : Window
             }
             DownloadUpdateButton.Visibility = Visibility.Visible;
             DownloadUpdateButton.IsEnabled = true;
-            UpdateStatusText.Text = $"发现新版本 v{_availableUpdate.Version} · Windows x64";
+            UpdateStatusText.Text = $"发现 v{_availableUpdate.Version} · 更新时管理器会自动重启，手机将短暂断开";
         }
         catch (Exception error)
         {
@@ -504,9 +509,13 @@ public partial class MainWindow : Window
     private async void DownloadUpdate_Click(object sender, RoutedEventArgs e)
     {
         var update = _availableUpdate;
-        if (update is null || _checkingUpdate) return;
+        if (update is null || _checkingUpdate || _busy) return;
         _checkingUpdate = true;
-        var downloading = true;
+        _installing = true;
+        SetBusy(true);
+        var downloading = !File.Exists(_downloadedUpdatePath);
+        var stopped = false;
+        string? work = null;
         DownloadUpdateButton.IsEnabled = false;
         CheckUpdateButton.IsEnabled = false;
         UpdateProgressBar.Value = 0;
@@ -519,26 +528,52 @@ public partial class MainWindow : Window
                 UpdateProgressBar.Value = value;
                 UpdateStatusText.Text = $"正在下载 v{update.Version} · {value}%";
             });
-            _downloadedUpdatePath = await _updateService.DownloadAsync(update, progress);
+            UpdateInstaller.CheckInstallation();
+            UpdateInstaller.ValidateRelease(update, CurrentVersion);
+            if (downloading)
+            {
+                UpdateStatusText.Text = $"正在下载 v{update.Version}…";
+                _downloadedUpdatePath = await _updateService.DownloadAsync(update, progress);
+            }
+            downloading = false;
             ManualUpdateLink.Visibility = Visibility.Collapsed;
-            UpdateStatusText.Text = $"v{update.Version} 已下载。打开文件位置，解压到新目录后从托盘退出旧管理器，再运行新版。";
-            DownloadUpdateButton.Visibility = Visibility.Collapsed;
-            OpenUpdateButton.Visibility = Visibility.Visible;
-            AppendLog($"Windows 更新包已下载：{Path.GetFileName(_downloadedUpdatePath)}");
+            UpdateProgressBar.IsIndeterminate = true;
+            UpdateStatusText.Text = "正在校验、解压并检查新版管理器…";
+            work = await Task.Run(() => UpdateInstaller.Prepare(
+                AppContext.BaseDirectory, _downloadedUpdatePath!, update, CurrentVersion));
+            UpdateStatusText.Text = "正在确认手机队列，随后将自动重启管理器…";
+            stopped = await _manager.StopForUpdateAsync(_settings.Port);
+            await Task.Run(() => UpdateInstaller.HandOff(work, stopped));
+            work = null; // The helper now owns the staging directory.
+            _installing = false;
+            ExitApplication();
         }
         catch (Exception error)
         {
-            UpdateStatusText.Text = $"v{update.Version} 下载失败，可重试";
+            if (work is not null) await Task.Run(() => UpdateInstaller.Clean(work));
+            if (stopped)
+            {
+                try { ApplyStatus(await _manager.StartAsync(_settings.Port)); }
+                catch (Exception restart) { AppendLog($"恢复 Bridge 失败：{restart.Message}"); }
+            }
+            if (error is InvalidDataException) _downloadedUpdatePath = null;
+            var saved = File.Exists(_downloadedUpdatePath);
+            UpdateStatusText.Text = saved ? "安装暂停，已保留下载的更新包。" : "更新失败，可重试。";
             ManualUpdateLink.Visibility = Visibility.Visible;
-            AppendLog($"下载更新失败 v{update.Version} · {error.GetType().Name} 0x{error.HResult:X8}");
+            OpenUpdateButton.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
+            AppendLog($"更新失败 v{update.Version} · {error.GetType().Name} 0x{error.HResult:X8}");
+            DownloadUpdateButton.Content = saved ? "继续安装" : "一键更新";
             DownloadUpdateButton.IsEnabled = true;
-            MessageBox.Show(this, error.Message, "下载更新",
+            MessageBox.Show(this, error.Message, "软件更新",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
             downloading = false;
             _checkingUpdate = false;
+            _installing = false;
+            SetBusy(false);
+            UpdateProgressBar.IsIndeterminate = false;
             UpdateProgressBar.Visibility = Visibility.Collapsed;
             CheckUpdateButton.IsEnabled = true;
         }
@@ -655,6 +690,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        if (_installing) { e.Cancel = true; HideToTray(showNotice: false); return; }
         if (_allowExit) return;
         if (CloseToTrayCheckBox.IsChecked == true)
         {
@@ -680,6 +716,7 @@ public partial class MainWindow : Window
 
     private void ExitApplication()
     {
+        if (_installing) { ShowFromTray(); return; }
         _allowExit = true;
         _trayIcon.Visible = false;
         Close();

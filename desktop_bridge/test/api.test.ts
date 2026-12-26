@@ -120,6 +120,27 @@ describe("Bridge HTTP API", () => {
     expect(shutdown).toHaveBeenCalledOnce();
   });
 
+  it("only permits an update when the same Bridge has no queued or unacknowledged sends", async () => {
+    const requestShutdown = vi.fn();
+    const { app, store } = setup(undefined, undefined, undefined, undefined, undefined, { requestShutdown });
+    const stop = (pid = process.pid) => app.inject({
+      method: "POST", url: "/v1/local/shutdown-for-update", payload: { pid },
+    });
+    expect((await stop(-1)).statusCode).toBe(409);
+    store.applyQueueSnapshot("t", [{ id: "q", text: "pending", paused: true }]);
+    expect((await stop()).statusCode).toBe(409);
+    store.applyQueueSnapshot("t", []);
+    await store.dispatchQueued(async () => { expect((await stop()).statusCode).toBe(409); });
+    store.beginIdempotent("send", "id");
+    expect((await stop()).statusCode).toBe(409);
+    expect(requestShutdown).not.toHaveBeenCalled();
+    store.releaseIdempotent("send", "id");
+    expect((await stop()).statusCode).toBe(202);
+    expect(() => store.beginIdempotent("send", "id2")).toThrow("bridge-update-in-progress");
+    await new Promise(resolve => setImmediate(resolve));
+    expect(requestShutdown).toHaveBeenCalledOnce();
+  });
+
   it("isolates the iPhone listener even behind a loopback proxy", async () => {
     const { app, store } = setup(undefined, undefined, undefined, undefined, undefined, { web: true });
     const paired = await app.inject({
@@ -130,7 +151,7 @@ describe("Bridge HTTP API", () => {
     const { token } = paired.json();
     for (const [method, url] of [
       ["GET", "/v1/local/status"], ["POST", "/v1/local/pairing/rotate"],
-      ["POST", "/v1/local/shutdown"], ["POST", "/v1/local/desktop/open"],
+      ["POST", "/v1/local/shutdown"], ["POST", "/v1/local/shutdown-for-update"], ["POST", "/v1/local/desktop/open"],
       ["DELETE", "/v1/local/devices/1"],
     ] as const) {
       const response = await app.inject({

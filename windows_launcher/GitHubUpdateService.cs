@@ -56,7 +56,8 @@ public sealed class GitHubUpdateService : IDisposable
             release.Body?.Trim() ?? string.Empty,
             asset.Name,
             asset.BrowserDownloadUrl,
-            asset.Size);
+            asset.Size,
+            asset.Digest);
     }
 
     private static DateTimeOffset ApiRetryTime(HttpResponseHeaders headers)
@@ -94,7 +95,10 @@ public sealed class GitHubUpdateService : IDisposable
             var match = Regex.Match(html, "href=\"" + Regex.Escape(path) + "([a-fA-F0-9]{7,40})\\.zip\"");
             if (!match.Success) throw new InvalidDataException("未找到此版本的 Windows x64 安装包。");
             var name = $"CodexRemote-Windows-x64-{tag}-{match.Groups[1].Value}.zip";
-            return new WindowsUpdateInfo(version.ToString(), url, "", name, $"{ReleasePage}/download/{tag}/{name}", 0);
+            // Associate the digest with the exact asset, not the first ZIP or APK on the page.
+            var digest = Regex.Match(html, @"clipboard-button-(sha256:[0-9a-f]{64})"" aria-label=""Copy to clipboard digest for "
+                + Regex.Escape(name) + "\"").Groups[1].Value;
+            return new WindowsUpdateInfo(version.ToString(), url, "", name, $"{ReleasePage}/download/{tag}/{name}", 0, digest);
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
             error is HttpRequestException or OperationCanceledException or InvalidDataException)
@@ -136,11 +140,20 @@ public sealed class GitHubUpdateService : IDisposable
             await using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 81920, useAsync: true))
             {
+                // ResponseHeadersRead only bounds the wait for headers. Limit stalled reads too.
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var buffer = new byte[81920];
                 var lastPercent = 0;
                 while (true)
                 {
-                    var count = await input.ReadAsync(buffer, cancellationToken);
+                    idle.CancelAfter(TimeSpan.FromSeconds(60));
+                    int count;
+                    try { count = await input.ReadAsync(buffer, idle.Token); }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("下载超过 60 秒没有进展，请检查网络后重试。");
+                    }
+                    idle.CancelAfter(Timeout.InfiniteTimeSpan);
                     if (count == 0) break;
                     await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
                     received += count;
@@ -205,7 +218,8 @@ public sealed record WindowsUpdateInfo(
     string Notes,
     string AssetName,
     string DownloadUrl,
-    long Size);
+    long Size,
+    string? Digest = null);
 
 internal sealed record GitHubRelease(
     [property: JsonPropertyName("tag_name")] string TagName,
@@ -218,4 +232,5 @@ internal sealed record GitHubRelease(
 internal sealed record GitHubReleaseAsset(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("browser_download_url")] string BrowserDownloadUrl,
-    [property: JsonPropertyName("size")] long Size);
+    [property: JsonPropertyName("size")] long Size,
+    [property: JsonPropertyName("digest")] string? Digest = null);
