@@ -172,6 +172,20 @@ describe("Bridge HTTP API", () => {
     expect(replay.statusCode).toBe(409);
   });
 
+  it("probes only live snapshots without reloading the catalog during activation", async () => {
+    const readThread = vi.fn(async () => ({ id: "history", turns: [] }));
+    const { app, registry, store } = setup(undefined, undefined, { async listThreads() { return []; }, readThread });
+    const token = (await registry.issue("device-probe", "Safari", "web")).token;
+    const path = "/v1/tasks/history?historyLimit=50&liveOnly=1";
+    const probe = async (id: string) => (await app.inject({
+      method: "GET", url: path, headers: signedHeaders(token, "GET", path, "", id),
+    })).json().task;
+    expect(await probe("before")).toBeNull();
+    store.publishAppServerSnapshot("history", { id: "history", turns: [] });
+    expect(await probe("after")).toMatchObject({ revision: 1 });
+    expect(readThread).not.toHaveBeenCalled();
+  });
+
   it("pages task history for new clients while preserving the legacy response size", async () => {
     const { app, registry, store } = setup();
     const token = (await registry.issue("device-history", "Pixel", "android")).token;

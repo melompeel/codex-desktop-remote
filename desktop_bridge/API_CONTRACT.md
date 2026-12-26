@@ -106,7 +106,11 @@ confirms that the task exists in the local catalog. It resumes the thread on the
 connected Desktop App Server by ID, without sending a turn or changing permissions.
 Older transports use the validated `codex://threads/:threadId` deep link.
 If Desktop connects during launch, the Bridge can resume the thread on that connection.
-The client must wait for a live revision before enabling input.
+After a failed resume and deep link, the Bridge can retry resume once if the
+connected Desktop still has no owner. No message is sent by this operation.
+The client must wait for a live revision before enabling input. During activation,
+`GET /v1/tasks/:threadId?historyLimit=50&liveOnly=1` returns `{ "task": null }`
+when no live snapshot is present, avoiding repeated archived history loads.
 Concurrent activation attempts for the same task are coalesced. A successful response is:
 
 ```json

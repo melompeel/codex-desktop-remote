@@ -116,7 +116,14 @@ function renderHistory(c, prepend = false) {
 
 async function detail(c, sync = false) {
   if (c.loadingHistory) return c.loadingHistory;
-  const load = loadDetail(c, sync).then(async () => {
+  if (!sync && c.waiting) {
+    const request = c.request;
+    const { task } = await api(c.path + "?historyLimit=50&liveOnly=1");
+    if (current === c && c.request === request && task?.revision > 0) await showLive(c, task);
+    return;
+  }
+  const cold = sync && !c.ready && (c.loaded || c.task.ownerAvailable === false);
+  const load = cold ? activate(c) : loadDetail(c, sync).then(async () => {
     if (sync && current === c && !c.ready) await activate(c);
   });
   if (!sync) return load;
@@ -174,20 +181,36 @@ async function openTask(task) {
 async function activate(c) {
   c.waiting = true;
   notice("正在请求电脑载入对话…");
+  let preview;
+  const loadPreview = () => {
+    if (!c.loaded && !preview) preview = loadDetail(c, false).catch(() => {
+      if (current === c && !c.loaded) $("history").replaceChildren(node("p", "未能读取历史，点右上角刷新重试。", "empty"));
+    });
+  };
   try {
-    const task = await activateHistory(api, c.path, () => current === c);
+    const task = await activateHistory(api, c.path, () => current === c && !c.ready, undefined, loadPreview);
     if (!task || current !== c) return;
-    const queue = capabilities.queue ? await api(c.path + "/queue").then(r => r.queue).catch(() => null) : null;
-    if (current !== c) return;
-    applyDetail(c, task, queue, true);
+    await showLive(c, task);
   } catch (error) {
     if (current !== c || c.ready) return;
-    const reason = error.message === "task-activation-unavailable" || error.message === "desktop-app-server-unavailable" ||
-        error.message.startsWith("task-owner-handoff-timeout")
+    loadPreview();
+    const reason = error.message === "task-activation-unavailable" || error.message === "desktop-app-server-unavailable"
       ? "请确认电脑端管理器显示“已连接 · App Server”。"
+      : error.message.startsWith("task-owner-handoff-timeout") || error.message === "task-not-live"
+      ? "电脑尚未完成对话载入。"
       : error.message === "task-detail-not-found" ? "电脑端找不到这条对话。" : "尚未接入这条对话。";
     notice(reason + "当前只读，点右上角刷新可重新载入。");
   }
+}
+
+async function showLive(c, task) {
+  const request = ++c.request; // Discard a late archive read.
+  applyDetail(c, task, c.queue, true);
+  if (!capabilities.queue) return;
+  const queue = await api(c.path + "/queue").then(r => r.queue).catch(() => null);
+  if (current !== c || c.request !== request) return;
+  c.queue = queue;
+  controls(c);
 }
 
 async function home(showPending = false) {

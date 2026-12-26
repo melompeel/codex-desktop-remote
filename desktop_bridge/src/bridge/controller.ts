@@ -751,12 +751,6 @@ export class BridgeController {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) break;
       const control = this.control;
-      // The deep link may have started Desktop with an empty home screen.
-      if (resumeOnConnect && control.resumeThread) {
-        resumeOnConnect = false;
-        await withTimeout(control.resumeThread(threadId), remainingMs, "desktop-owner-discovery-timeout");
-        continue;
-      }
       try {
         await withTimeout(
           control.discoverOwner(threadId),
@@ -767,6 +761,18 @@ export class BridgeController {
       } catch (error) {
         lastError = error;
         if (!isRetryableOwnerError(error)) throw error;
+      }
+      // Desktop can acknowledge the deep link but stay on its home screen.
+      // Probe first so a window that already loaded the thread is left alone.
+      if (resumeOnConnect && control.resumeThread && Date.now() < deadline) {
+        resumeOnConnect = false;
+        try {
+          await withTimeout(control.resumeThread(threadId), deadline - Date.now(), "desktop-owner-discovery-timeout");
+        } catch (error) {
+          lastError = error;
+          if (!isRetryableOwnerError(error) && !["desktop-method-not-found", "desktop-app-server-request-failed"]
+            .includes(errorMessage(error))) throw error;
+        }
       }
       if (attempt + 1 < attempts) {
         const delayMs = Math.min(
@@ -790,19 +796,25 @@ export class BridgeController {
       // Rejoin the Desktop's own server. A successful OS launch only means the
       // URL was delivered, not that Desktop will reload a cached conversation.
       const control = this.control;
+      let launched = false;
       if (control.resumeThread) {
         try {
           await control.resumeThread(threadId);
         } catch (error) {
           if (!this.activateThread || control !== this.control ||
-              !["desktop-method-not-found", "desktop-app-server-request-failed"].includes(errorMessage(error)))
+              !["desktop-method-not-found", "desktop-app-server-request-failed", "desktop-app-server-timeout"]
+                .includes(errorMessage(error)))
             throw error;
-          await this.activateThread(threadId);
+          if (!this.store.readThread(threadId)) {
+            await this.activateThread(threadId);
+            launched = true;
+          }
         }
       } else {
         await this.activateThread!(threadId);
+        launched = true;
       }
-      await this.waitForDesktopOwner(threadId, !control.resumeThread);
+      await this.waitForDesktopOwner(threadId, launched);
       this.followInBackground(threadId);
       const result = { ownerAvailable: true, alreadyOpen: false } as const;
       this.store.appendEvent("task.activated", result, threadId);

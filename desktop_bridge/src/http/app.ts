@@ -384,12 +384,14 @@ export function createBridgeApp(
     return { ok: true };
   });
 
-  app.get("/v1/tasks/:threadId", async (request) => ({
-    task: await dependencies.controller.getTaskDetail(
-      routeParam(request, "threadId"),
-      parseTaskHistoryQuery(asRecord(request.query)),
-    ),
-  }));
+  app.get("/v1/tasks/:threadId", async (request) => {
+    const threadId = routeParam(request, "threadId");
+    const query = asRecord(request.query);
+    const page = parseTaskHistoryQuery(query);
+    // A readiness probe must not read the entire archived rollout.
+    if (query?.liveOnly === "1" && !dependencies.store.readThread(threadId)) return { task: null };
+    return { task: await dependencies.controller.getTaskDetail(threadId, page) };
+  });
 
   app.get("/v1/tasks/:threadId/media/:mediaId", async (request, reply) => {
     const media = await dependencies.controller.getTaskMedia(

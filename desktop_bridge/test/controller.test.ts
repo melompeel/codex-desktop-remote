@@ -427,6 +427,29 @@ describe("BridgeController", () => {
     expect(resumes).toBe(1);
   });
 
+  it.each(["desktop-app-server-request-failed", "desktop-app-server-timeout"])(
+    "retries resume once after %s if the Desktop link did not load the conversation", async (failure) => {
+    let attempts = 0;
+    let launches = 0;
+    const control = Object.assign(new FakeControl(), {
+      async resumeThread() {
+        if (++attempts === 1) throw new Error(failure);
+      },
+      async discoverOwner() {
+        if (attempts < 2) throw new Error("desktop-owner-unavailable");
+        return "shared-app-server";
+      },
+    });
+    const controller = new BridgeController(control, new BridgeStore(), {
+      async listThreads() { return []; }, async hasThread() { return true; },
+    }, undefined, {
+      activateThread: async () => { launches++; },
+      sleep: async () => {}, pollIntervalMs: 5, timeoutMs: 100,
+    });
+    await expect(controller.activateTask("history-thread")).resolves.toMatchObject({ ownerAvailable: true });
+    expect([attempts, launches]).toEqual([2, 1]);
+  });
+
   it("rejects an unknown historical task before invoking the Desktop deep link", async () => {
     const activated: string[] = [];
     const controller = new BridgeController(
