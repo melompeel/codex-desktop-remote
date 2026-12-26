@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { startNative } from "./native-cli.js";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
@@ -20,7 +20,7 @@ function message(raw: string): Message | undefined {
 const [executable, endpointFile, ...args] = process.argv.slice(2);
 if (!executable || !endpointFile) process.exit(2);
 
-const server = spawn(executable, args, { windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+const server = await startNative(executable, args);
 const incoming = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const outgoing = createInterface({ input: server.stdout, crlfDelay: Infinity });
 const calls = new Map<string | number, string>();

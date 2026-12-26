@@ -177,6 +177,8 @@ public partial class MainWindow : Window
             ? "已连接 · App Server"
             : running ? IpcLabel(status!.Ipc) : "--";
         DesktopVersionText.Text = status?.Bridge.DesktopVersion ?? "--";
+        DesktopIssueText.Text = _manager.DesktopSetupIssue ?? "";
+        DesktopIssueText.Visibility = _manager.DesktopSetupIssue is null ? Visibility.Collapsed : Visibility.Visible;
         DeviceCountText.Text = running ? $"{status!.Devices.Count} 台" : "--";
         _devices.Clear();
         foreach (var device in status?.Devices ?? []) _devices.Add(device);
@@ -238,6 +240,7 @@ public partial class MainWindow : Window
     {
         _busy = busy;
         AutoConnectDesktopCheckBox.IsEnabled = !busy;
+        RepairButton.IsEnabled = !busy;
         StartButton.IsEnabled = !busy && _status is null;
         StopButton.IsEnabled = !busy && _status is not null;
         RestartButton.IsEnabled = !busy && _status is not null;
@@ -399,6 +402,44 @@ public partial class MainWindow : Window
 
     private async void OpenCodex_Click(object sender, RoutedEventArgs e) => await OpenRemoteDesktopAsync();
 
+    private bool ConfirmDirectCli() => MessageBox.Show(this,
+        "检测到用户级 CODEX_CLI_PATH 直接指向当前商店版官方 CLI，远控无法随桌面启动。\n\n" +
+        "是否在本机备份该设置并改用远控启动器？取消勾选自动连接时将恢复原设置。若旧版已移除，则使用系统默认方式。\n\n" +
+        "选择“否”可保留现有配置。",
+        "Codex Remote · 恢复自动连接", MessageBoxButton.YesNo, MessageBoxImage.Question,
+        MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    private async void RepairDesktop_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        try
+        {
+            SetBusy(true);
+            var status = await _client.GetStatusAsync(CurrentPort);
+            string result;
+            if (!_settings.AutoConnectDesktop)
+                result = "自动连接已关闭。若需从原图标接入，请先勾选“从 Codex 原图标启动时自动连接”。";
+            else if (status?.Ipc == "connected" && _manager.DesktopSetupIssue is null && OrdinaryDesktop.IsEnabled)
+                result = "Bridge 和桌面已连接。若手机仍无法连接，请检查手机网络、连接地址及授权。";
+            else
+            {
+                await _manager.ConfigureDesktopLaunchAsync(true, confirmDirect: ConfirmDirectCli);
+                result = "已检查自动连接配置。" + (status is null ? "请启动 Bridge。" : "") +
+                    (BridgeManager.IsCodexDesktopRunning()
+                        ? "请等任务结束后完全退出 Codex Desktop，再从原图标打开。"
+                        : "请从原图标打开 Codex Desktop。") +
+                    "\n若仍提示无法加载组织设置，请检查官方桌面更新、登录状态和网络。";
+            }
+            MessageBox.Show(this, result, "Codex Remote · 诊断与修复");
+        }
+        catch (OperationCanceledException) { AppendLog("已取消修复，保留原配置。"); }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, error.Message, "Codex Remote · 诊断与修复", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally { SetBusy(false); await RefreshStatusAsync(); }
+    }
+
     private async Task OpenRemoteDesktopAsync()
     {
         if (_busy) return;
@@ -408,8 +449,12 @@ public partial class MainWindow : Window
             _restartWhenMissing = true;
             ApplyStatus(await _manager.OpenRemoteDesktopAsync(CurrentPort));
         }
-        catch (Exception error) { MessageBox.Show(this, error.Message, "Codex Remote"); }
-        finally { SetBusy(false); }
+        catch (Exception error)
+        {
+            AppendLog($"管理器打开 Codex Desktop 失败：{error.Message}");
+            MessageBox.Show(this, error.Message, "Codex Remote · 打开 Codex Desktop");
+        }
+        finally { SetBusy(false); await RefreshStatusAsync(); }
     }
 
     private async void CheckUpdate_Click(object sender, RoutedEventArgs e) =>
@@ -551,10 +596,11 @@ public partial class MainWindow : Window
         {
             SetBusy(true);
             var settings = _settings with { AutoConnectDesktop = AutoConnectDesktopCheckBox.IsChecked == true };
+            await _manager.ConfigureDesktopLaunchAsync(settings.AutoConnectDesktop, confirmDirect: ConfirmDirectCli);
             _settingsStore.Save(settings);
             _settings = settings;
-            await _manager.ConfigureDesktopLaunchAsync(settings.AutoConnectDesktop);
         }
+        catch (OperationCanceledException) { AutoConnectDesktopCheckBox.IsChecked = _settings.AutoConnectDesktop; }
         catch (Exception error)
         {
             AutoConnectDesktopCheckBox.IsChecked = _settings.AutoConnectDesktop;
@@ -673,6 +719,7 @@ public partial class MainWindow : Window
             try
             {
                 testKey.SetValue("CodexDesktopRemoteManager", "unchanged");
+                VerifyDesktopRepair(testKey);
                 AutostartService.SetChatGptEnabled(testKey, true);
                 var loginCommand = testKey.GetValue("CodexRemoteOpenChatGPT") as string;
                 if (loginCommand == null || !loginCommand.EndsWith(@"explorer.exe"" shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App", StringComparison.OrdinalIgnoreCase))
@@ -720,6 +767,42 @@ public partial class MainWindow : Window
         DeviceExpander.IsExpanded = true;
         Show();
         Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () => { });
+    }
+
+    private static void VerifyDesktopRepair(Microsoft.Win32.RegistryKey testKey)
+    {
+        const string official = @"C:\WindowsApps\OpenAI.Codex_test\app\resources\codex.exe";
+        const string id = "a628d4cf-df63-4adb-ab6a-14f4de4c6909";
+        var message = LocalBridgeClient.DesktopError(503,
+            """{"error":"desktop-launch-denied","requestId":"a628d4cf-df63-4adb-ab6a-14f4de4c6909"}"""u8.ToArray());
+        if (!message.Contains(id) || !message.Contains("拒绝启动") ||
+            LocalBridgeClient.DesktopError(400, """{"error":"private","requestId":"private"}"""u8.ToArray()).Contains("private") ||
+            !LocalBridgeClient.DesktopError(500, "not json"u8.ToArray()).Contains("HTTP 500"))
+            throw new InvalidOperationException("desktop-error-display-failed");
+        if (OrdinaryDesktop.NeedsConfirmation(OrdinaryDesktop.ReadUser(testKey), null, official))
+            throw new InvalidOperationException("empty-cli-misclassified");
+        testKey.SetValue("CODEX_CLI_PATH", official, Microsoft.Win32.RegistryValueKind.ExpandString);
+        var direct = OrdinaryDesktop.ReadUser(testKey);
+        if (!OrdinaryDesktop.NeedsConfirmation(direct, null, official) ||
+            direct.Kind != Microsoft.Win32.RegistryValueKind.ExpandString)
+            throw new InvalidOperationException("direct-cli-misclassified");
+        foreach (var (user, machine) in new[] { (official, "machine"), ("another.exe", ""), (official + ".old", "") })
+        {
+            try { OrdinaryDesktop.NeedsConfirmation(new(user), machine, official); }
+            catch (InvalidOperationException) { continue; }
+            throw new InvalidOperationException("unrelated-cli-accepted");
+        }
+        var helper = Path.Combine(Path.GetDirectoryName(OrdinaryDesktop.EndpointFile)!,
+            new string('A', 64), "CodexRemoteDesktop.exe");
+        testKey.SetValue("CODEX_CLI_PATH", Environment.ProcessPath!, Microsoft.Win32.RegistryValueKind.ExpandString);
+        var previous = OrdinaryDesktop.ReadUser(testKey);
+        OrdinaryDesktop.Register(testKey, testKey, previous, helper);
+        if (!OrdinaryDesktop.Restore(testKey, testKey) || OrdinaryDesktop.ReadUser(testKey) != previous)
+            throw new InvalidOperationException("cli-restore-failed");
+        testKey.SetValue("CODEX_CLI_PATH", "changed");
+        try { OrdinaryDesktop.Register(testKey, testKey, previous, helper); }
+        catch (InvalidOperationException) when (OrdinaryDesktop.ReadUser(testKey).Path == "changed") { return; }
+        throw new InvalidOperationException("concurrent-cli-change-overwritten");
     }
 
     internal void CloseForSmokeTest()

@@ -37,6 +37,34 @@ describe("Bridge HTTP API", () => {
     );
   });
 
+  it.each([
+    ["EPERM", 503, "desktop-launch-denied"],
+    ["EACCES", 503, "desktop-launch-denied"],
+    ["ENOENT", 404, "desktop-executable-not-found"],
+    ["desktop-executable-not-found", 404, "desktop-executable-not-found"],
+    ["desktop-app-server-unavailable", 503, "desktop-app-server-unavailable"],
+    ["unexpected", 500, "desktop-launch-failed"],
+  ] as const)("reports a safe local desktop failure for %s", async (code, status, error) => {
+    const openDesktop = async () => {
+      if (code.startsWith("desktop-")) throw new Error(code);
+      throw Object.assign(new Error("spawn private-path"), { code });
+    };
+    const { app } = setup(undefined, undefined, undefined, undefined, undefined, { openDesktop });
+    const res = await app.inject({ method: "POST", url: "/v1/local/desktop/open", payload: {} });
+    expect(res.statusCode).toBe(status);
+    expect(res.json()).toEqual({ error, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  });
+
+  it("launches Desktop only for an empty local request", async () => {
+    const openDesktop = vi.fn(async () => {});
+    const { app } = setup(undefined, undefined, undefined, undefined, undefined, { openDesktop });
+    const req = { method: "POST", url: "/v1/local/desktop/open" } as const;
+    expect((await app.inject({ ...req, payload: { path: "other" } })).statusCode).toBe(400);
+    expect((await app.inject({ ...req, headers: { origin: "https://example.test" } })).statusCode).toBe(403);
+    expect((await app.inject({ ...req, payload: {} })).statusCode).toBe(202);
+    expect(openDesktop).toHaveBeenCalledTimes(1);
+  });
+
   it("exposes management details only to the local computer", async () => {
     const shutdown = vi.fn();
     const { app, registry } = setup(
@@ -1177,6 +1205,7 @@ appOptions: TestBridgeAppOptions = {}) {
     ipcStatus: () => "connected",
     asrStatus: () => ({ available: false, reason: "not-configured" }),
     localStatus: () => ({ host: "0.0.0.0", port: 8766, buildId: "test-build" }),
+    ...(appOptions.openDesktop ? { openDesktop: appOptions.openDesktop } : {}),
     ...(appOptions.requestShutdown
       ? { requestShutdown: appOptions.requestShutdown }
       : {}),
@@ -1188,6 +1217,7 @@ appOptions: TestBridgeAppOptions = {}) {
 }
 
 type TestBridgeAppOptions = {
+  openDesktop?: () => Promise<void>;
   web?: boolean;
   webSocketHeartbeatIntervalMs?: number;
   webSocketMaxBufferedBytes?: number;

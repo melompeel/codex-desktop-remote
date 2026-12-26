@@ -17,6 +17,7 @@ public sealed class BridgeManager : IDisposable
     }
 
     public event Action<string>? LogReceived;
+    internal string? DesktopSetupIssue { get; private set; }
 
     public async Task<LocalBridgeStatus> StartAsync(int port, CancellationToken cancellationToken = default)
     {
@@ -27,7 +28,8 @@ public sealed class BridgeManager : IDisposable
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            Log($"Codex 原图标自动连接设置失败：{error.Message}");
+            DesktopSetupIssue = error is InvalidOperationException ? error.Message : "自动连接设置失败，请检查 Windows 包和文件权限。";
+            Log($"Codex 原图标自动连接设置失败：{DesktopSetupIssue}");
         }
         return status;
     }
@@ -122,18 +124,21 @@ public sealed class BridgeManager : IDisposable
             AutostartService.ChatGptTarget) { UseShellExecute = true });
     }
 
-    internal async Task ConfigureDesktopLaunchAsync(bool autoConnect, CancellationToken cancellationToken = default)
+    internal async Task ConfigureDesktopLaunchAsync(bool autoConnect, CancellationToken cancellationToken = default,
+        Func<bool>? confirmDirect = null)
     {
         if (!autoConnect)
         {
             if (OrdinaryDesktop.Disable())
-                Log("下次打开 Codex 时将使用默认启动方式。");
+                Log("已关闭自动连接。下次打开 Codex 时将使用原配置或系统默认方式。");
+            DesktopSetupIssue = null;
             return;
         }
 
         var bridgeRoot = FindBridgeRoot();
         var enabled = await OrdinaryDesktop.EnableAsync(FindNodeExecutable(),
-            Path.Combine(bridgeRoot, "dist", "runtime", "native-desktop-relay.js"), cancellationToken);
+            Path.Combine(bridgeRoot, "dist", "runtime", "native-desktop-relay.js"), cancellationToken, confirmDirect);
+        DesktopSetupIssue = null;
         if (enabled)
             Log("已设置 Codex 原图标自动连接。若 Codex 已经打开，请等任务结束后完全退出，再从原图标打开。");
     }
@@ -148,12 +153,15 @@ public sealed class BridgeManager : IDisposable
             return status;
         }
         if (IsCodexDesktopRunning())
-            throw new InvalidOperationException("请等任务结束后完全退出 Codex Desktop，再重新打开。");
+            throw new InvalidOperationException(DesktopSetupIssue ?? "请等任务结束后完全退出 Codex Desktop，再重新打开。");
 
         if (status is null && !allowBridgeStart)
             throw new InvalidOperationException("Bridge 尚未运行，请先在托盘管理器中启动 Bridge。");
         if (allowBridgeStart)
             await StartAsync(port, cancellationToken);
+        else if (new LauncherSettingsStore().Load().AutoConnectDesktop)
+            await ConfigureDesktopLaunchAsync(true, cancellationToken);
+        if (DesktopSetupIssue is not null) throw new InvalidOperationException(DesktopSetupIssue);
         if (OrdinaryDesktop.IsEnabled) OpenCodexDesktop();
         else await _client.OpenSharedDesktopAsync(port, cancellationToken);
         var deadline = DateTimeOffset.UtcNow.AddSeconds(25);

@@ -18,23 +18,56 @@ internal static class OrdinaryDesktop
     internal static string EndpointFile => Path.Combine(DirectoryPath, "bridge-endpoint");
     internal static bool IsEnabled => IsOwned(Environment.GetEnvironmentVariable(Variable, EnvironmentVariableTarget.User));
 
-    internal static bool IsOwned(string? path) =>
-        !string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path)
-        && Path.GetFullPath(path).StartsWith(DirectoryPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(Path.GetFileName(path), HelperName, StringComparison.OrdinalIgnoreCase);
-
-    internal static async Task<bool> EnableAsync(string node, string relay, CancellationToken cancellationToken)
+    internal static bool IsOwned(string? path)
     {
-        var current = Environment.GetEnvironmentVariable(Variable, EnvironmentVariableTarget.User);
-        var machine = Environment.GetEnvironmentVariable(Variable, EnvironmentVariableTarget.Machine);
-        if ((!string.IsNullOrWhiteSpace(current) && !IsOwned(current)) || !string.IsNullOrWhiteSpace(machine))
-            throw new InvalidOperationException("Windows 已配置其他 Codex CLI，请先在原工具中停用其接入。");
+        if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) ||
+            !string.Equals(Path.GetFileName(path), HelperName, StringComparison.OrdinalIgnoreCase)) return false;
+        var digest = Path.GetFileName(Path.GetDirectoryName(path));
+        return digest is { Length: 64 } && digest.All(Uri.IsHexDigit) &&
+            string.Equals(path, Path.Combine(DirectoryPath, digest, HelperName), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal const string DirectCli = "检测到官方 CLI 直连，已保留原配置。请在管理器中点击“诊断与修复”。";
+    private const string BackupKey = @"Software\CodexDesktopRemote";
+    private const string BackupName = "PreviousUserCli";
+    internal sealed record CliValue(string? Path, RegistryValueKind Kind = RegistryValueKind.String);
+
+    internal static CliValue ReadUser(RegistryKey key)
+    {
+        var raw = key.GetValue(Variable, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        if (raw is null) return new(null);
+        if (raw is not string value || key.GetValueKind(Variable) is not (RegistryValueKind.String or RegistryValueKind.ExpandString))
+            throw new InvalidOperationException("用户级 CODEX_CLI_PATH 类型未知，已保留原配置。");
+        return new(value, key.GetValueKind(Variable));
+    }
+
+    private static string? MachineCli => Environment.GetEnvironmentVariable(Variable, EnvironmentVariableTarget.Machine);
+
+    internal static bool NeedsConfirmation(CliValue current, string? machine, string nativeCli)
+    {
+        if (!string.IsNullOrEmpty(machine))
+            throw new InvalidOperationException("系统级 CODEX_CLI_PATH 已设置，请联系管理员检查。未修改配置。");
+        if (string.IsNullOrEmpty(current.Path) || IsOwned(current.Path)) return false;
+        if (string.Equals(current.Path, nativeCli, StringComparison.OrdinalIgnoreCase)) return true;
+        throw new InvalidOperationException("用户级 CODEX_CLI_PATH 指向其他工具或旧版 CLI。请先核对来源，管理器不会替换它。");
+    }
+
+    internal static async Task<bool> EnableAsync(string node, string relay, CancellationToken cancellationToken,
+        Func<bool>? confirmDirect = null)
+    {
+        using var user = Registry.CurrentUser.CreateSubKey("Environment");
+        var current = ReadUser(user);
 
         var source = Path.Combine(AppContext.BaseDirectory, "desktop-dispatcher", HelperName);
         if (!File.Exists(source) || !File.Exists(node) || !File.Exists(relay))
             throw new InvalidOperationException("请使用完整的 Windows 包设置 Codex 自动连接。");
         var nativeCli = await FindNativeCliAsync(cancellationToken);
         if (!File.Exists(nativeCli)) throw new InvalidOperationException("找不到已安装的 Codex Desktop。");
+        if (NeedsConfirmation(current, MachineCli, nativeCli))
+        {
+            if (confirmDirect is null) throw new InvalidOperationException(DirectCli);
+            if (!confirmDirect()) throw new OperationCanceledException("已保留官方 CLI 直连。");
+        }
 
         await using var input = File.OpenRead(source);
         var digest = Convert.ToHexString(await SHA256.HashDataAsync(input, cancellationToken));
@@ -42,14 +75,14 @@ internal static class OrdinaryDesktop
         var installation = Path.Combine(DirectoryPath, digest);
         Directory.CreateDirectory(installation);
         var helper = Path.Combine(installation, HelperName);
-        if (!File.Exists(helper))
+        if (!await MatchesAsync(helper, digest, cancellationToken))
         {
             var temporary = helper + "." + Guid.NewGuid().ToString("N");
             try
             {
                 await using (var output = File.Create(temporary))
                     await input.CopyToAsync(output, cancellationToken);
-                File.Move(temporary, helper);
+                File.Move(temporary, helper, overwrite: true);
             }
             finally { File.Delete(temporary); }
         }
@@ -71,18 +104,46 @@ internal static class OrdinaryDesktop
             finally { File.Delete(temporaryConfig); }
         }
 
-        if (!string.Equals(current, Environment.GetEnvironmentVariable(Variable, EnvironmentVariableTarget.User),
-            StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Codex CLI 设置已变化，请重新检查。");
-        if (string.Equals(current, helper, StringComparison.OrdinalIgnoreCase)) return false;
-        SetOverride(helper);
+        cancellationToken.ThrowIfCancellationRequested();
+        CheckUnchanged(user, current);
+        if (string.Equals(current.Path, helper, StringComparison.OrdinalIgnoreCase)) return false;
+        using var backup = Registry.CurrentUser.CreateSubKey(BackupKey);
+        Register(user, backup, current, helper);
         return true;
+    }
+
+    internal static void Register(RegistryKey user, RegistryKey backup, CliValue current, string helper)
+    {
+        CheckUnchanged(user, current);
+        if (!IsOwned(current.Path))
+            backup.SetValue(BackupName, JsonSerializer.Serialize(current));
+        Replace(user, current, new(helper));
+    }
+
+    private static async Task<bool> MatchesAsync(string file, string expected, CancellationToken token)
+    {
+        if (!File.Exists(file)) return false;
+        await using var stream = File.OpenRead(file);
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream, token)) == expected;
     }
 
     internal static bool Disable()
     {
-        if (!IsEnabled) return false;
-        SetOverride(null);
+        using var user = Registry.CurrentUser.CreateSubKey("Environment");
+        using var backup = Registry.CurrentUser.OpenSubKey(BackupKey, writable: true);
+        return Restore(user, backup);
+    }
+
+    internal static bool Restore(RegistryKey user, RegistryKey? backup)
+    {
+        var current = ReadUser(user);
+        if (!IsOwned(current.Path)) return false;
+        var previous = backup?.GetValue(BackupName) is string saved
+            ? JsonSerializer.Deserialize<CliValue>(saved) : null;
+        // Never put a removed Store version back into the user's environment.
+        var expired = !string.IsNullOrEmpty(previous?.Path) && !File.Exists(previous.Path);
+        Replace(user, current, expired || previous is null ? new(null) : previous);
+        if (!expired) backup?.DeleteValue(BackupName, throwOnMissingValue: false);
         return true;
     }
 
@@ -94,6 +155,7 @@ internal static class OrdinaryDesktop
         };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command",
             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $p=Get-AppxPackage OpenAI.Codex | " +
+            "Where-Object PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' | " +
             "Sort-Object Version -Descending | Select-Object -First 1; " +
             "if($p){Join-Path $p.InstallLocation 'app\\resources\\codex.exe'}" })
             info.ArgumentList.Add(argument);
@@ -102,12 +164,33 @@ internal static class OrdinaryDesktop
         return (await process.StandardOutput.ReadToEndAsync(cancellationToken)).Trim();
     }
 
-    private static void SetOverride(string? value)
+    private static void CheckUnchanged(RegistryKey key, CliValue expected)
     {
-        using var key = Registry.CurrentUser.CreateSubKey("Environment");
-        if (value is null) key.DeleteValue(Variable, throwOnMissingValue: false);
-        else key.SetValue(Variable, value, RegistryValueKind.String);
-        SendMessageTimeout(new IntPtr(0xffff), 0x1a, IntPtr.Zero, "Environment", 0x2, 1_000, out _);
+        if (ReadUser(key) != expected || (IsEnvironment(key) && !string.IsNullOrEmpty(MachineCli)))
+            throw new InvalidOperationException("Codex CLI 设置已变化，请重新检查。");
+    }
+
+    private static bool IsEnvironment(RegistryKey key) =>
+        string.Equals(key.Name, @"HKEY_CURRENT_USER\Environment", StringComparison.OrdinalIgnoreCase);
+
+    private static void Write(RegistryKey key, CliValue value)
+    {
+        if (value.Path is null) key.DeleteValue(Variable, throwOnMissingValue: false);
+        else key.SetValue(Variable, value.Path, value.Kind);
+    }
+
+    private static void Replace(RegistryKey key, CliValue expected, CliValue next)
+    {
+        CheckUnchanged(key, expected);
+        Write(key, next);
+        try { CheckUnchanged(key, next); }
+        catch
+        {
+            if (ReadUser(key) == next) Write(key, expected);
+            throw;
+        }
+        if (IsEnvironment(key))
+            SendMessageTimeout(new IntPtr(0xffff), 0x1a, IntPtr.Zero, "Environment", 0x2, 1_000, out _);
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]

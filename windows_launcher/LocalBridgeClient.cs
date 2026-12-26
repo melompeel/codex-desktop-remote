@@ -1,4 +1,5 @@
 using System.Net;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -58,9 +59,53 @@ public sealed class LocalBridgeClient : IDisposable
 
     public async Task OpenSharedDesktopAsync(int port, CancellationToken cancellationToken = default)
     {
-        using var response = await _http.PostAsJsonAsync(
-            $"http://127.0.0.1:{port}/v1/local/desktop/open", new { }, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/v1/local/desktop/open")
+        {
+            Content = JsonContent.Create(new { }),
+        };
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (response.IsSuccessStatusCode) return;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        var buffer = new byte[4096];
+        var count = 0;
+        try
+        {
+            using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            count = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, timeout.Token);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            error is IOException or HttpRequestException or OperationCanceledException) { }
+        throw new InvalidOperationException(DesktopError((int)response.StatusCode, buffer.AsMemory(0, count)));
+    }
+
+    internal static string DesktopError(int status, ReadOnlyMemory<byte> body)
+    {
+        string? code = null;
+        var reference = "";
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            var root = json.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)
+                    code = error.GetString();
+                if (root.TryGetProperty("requestId", out var id) && id.ValueKind == JsonValueKind.String &&
+                    id.TryGetGuid(out var guid)) reference = $" 请求编号 {guid:D}";
+            }
+        }
+        catch (JsonException) { }
+        var suggestion = code switch
+        {
+            "desktop-launch-denied" or "spawn EPERM" or "spawn EACCES" =>
+                "Windows 拒绝启动桌面程序。请从原图标打开，或点击“诊断与修复”。",
+            "desktop-executable-not-found" => "找不到 Codex Desktop，请检查商店安装或更新。",
+            "desktop-app-server-unavailable" or "desktop-launch-unavailable" =>
+                "桌面连接服务未就绪，请检查 Bridge 是否为当前版本并已启动。",
+            _ => "请检查 Bridge 状态并点击“诊断与修复”。",
+        };
+        return $"打开 Codex Desktop 失败（HTTP {status}）。{suggestion}{reference}";
     }
 
     public void Dispose() => _http.Dispose();

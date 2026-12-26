@@ -1,4 +1,5 @@
 import { registerWebAssets } from "./web.js";
+import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 
@@ -260,10 +261,28 @@ export function createBridgeApp(
     });
 
     app.post("/v1/local/desktop/open", async (request, reply) => {
-      if (request.headers.origin) return reply.code(403).send({ error: "local-access-only" });
-      if (!dependencies.openDesktop) return reply.code(503).send({ error: "desktop-launch-unavailable" });
-      await dependencies.openDesktop();
-      return reply.code(202).send({ ok: true });
+      const requestId = randomUUID();
+      const body = request.body;
+      if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body) ||
+          Buffer.isBuffer(body) || Object.keys(body).length !== 0))
+        return reply.code(400).send({ error: "invalid-desktop-request", requestId });
+      if (!dependencies.openDesktop)
+        return reply.code(503).send({ error: "desktop-launch-unavailable", requestId });
+      try {
+        await dependencies.openDesktop();
+        return reply.code(202).send({ ok: true });
+      } catch (cause) {
+        // Never send a spawn message (which can include a private path) to the UI.
+        const code = (cause as NodeJS.ErrnoException | null)?.code;
+        const message = errorMessage(cause);
+        const error = code === "EPERM" || code === "EACCES" || /^spawn (EPERM|EACCES)$/.test(message)
+          ? "desktop-launch-denied"
+          : code === "ENOENT" || message === "desktop-executable-not-found" ? "desktop-executable-not-found"
+          : message === "desktop-app-server-unavailable" ? message : "desktop-launch-failed";
+        const status = error === "desktop-executable-not-found" ? 404 : error === "desktop-launch-failed" ? 500 : 503;
+        console.warn("desktop-launch", requestId, error);
+        return reply.code(status).send({ error, requestId });
+      }
     });
 
     app.post("/v1/local/shutdown", async (_request, reply) => {
