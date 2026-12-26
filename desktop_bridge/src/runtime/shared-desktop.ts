@@ -143,6 +143,25 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
     return "shared-app-server";
   }
 
+  async resumeThread(threadId: string): Promise<void> {
+    const session = this.requireSession();
+    if (session.threads.has(threadId)) {
+      await this.loadHistory(threadId);
+      return;
+    }
+    // Keep the existing desktop session and its permissions. Native relays
+    // paginate items separately so a large rollout never crosses the socket.
+    const result = await this.call(session, { method: "thread/resume", params: {
+      threadId, ...(session.transport.answer ? { excludeTurns: true } : {}),
+    } });
+    if (this.session !== session) throw new Error("desktop-app-server-unavailable");
+    const thread = record(result.thread);
+    if (thread?.id !== threadId) throw new Error("desktop-thread-mismatch");
+    // A concurrent Desktop resume or thread/started may already have published live turns.
+    if (!session.threads.has(threadId)) this.ingestThread(session, thread);
+    await this.restoreActiveTurn(session, threadId, session.threads.get(threadId)!);
+  }
+
   async loadHistory(threadId: string): Promise<IpcFrame> {
     await this.discoverOwner(threadId);
     const session = this.requireSession();
@@ -484,20 +503,24 @@ export class SharedDesktop implements CodexControlPort, TaskCreatorPort {
         const thread = record(result.thread);
         if (thread?.id !== threadId || this.session !== session || session.threads.get(threadId) !== before) return;
         this.ingestThread(session, thread);
-        if (record(thread.status)?.type !== "active" || array(thread.turns).length) return;
-        const latest = await this.request("thread/turns/list", {
-          threadId, limit: 1, itemsView: "notLoaded", sortDirection: "desc",
-        });
-        const current = session.threads.get(threadId);
-        const turn = array(latest.data)[0];
-        if (this.session !== session || !current || !turn || record(current.threadRuntimeStatus)?.type !== "active") return;
-        const turns = array(current.turns);
-        const index = turns.findIndex(entry => entry.id === turn.id);
-        if (index >= 0) turns[index] = { ...turn, ...turns[index] };
-        else if (!turns.some(entry => entry.status === "inProgress")) turns.push(turn);
-        this.ingestThread(session, { id: threadId, turns });
+        await this.restoreActiveTurn(session, threadId, thread);
       }));
     }
+  }
+
+  private async restoreActiveTurn(session: DesktopSession, threadId: string, thread: Json): Promise<void> {
+    if (record(thread.status)?.type !== "active" || array(thread.turns).length) return;
+    const latest = await this.call(session, { method: "thread/turns/list", params: {
+      threadId, limit: 1, itemsView: "notLoaded", sortDirection: "desc",
+    } });
+    const current = session.threads.get(threadId);
+    const turn = array(latest.data)[0];
+    if (this.session !== session || !current || !turn || record(current.threadRuntimeStatus)?.type !== "active") return;
+    const turns = array(current.turns);
+    const index = turns.findIndex(entry => entry.id === turn.id);
+    if (index >= 0) turns[index] = { ...turn, ...turns[index] };
+    else if (!turns.some(entry => entry.status === "inProgress")) turns.push(turn);
+    this.ingestThread(session, { id: threadId, turns });
   }
 
   private fromDesktop(session: DesktopSession, raw: string, observed = false): void {

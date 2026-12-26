@@ -410,6 +410,23 @@ describe("BridgeController", () => {
     ]));
   });
 
+  it("resumes once if the shared server connects while waiting for the Desktop to open", async () => {
+    let active: CodexControlPort = new FakeControl({ history: 3 });
+    const shared = new FakeControl({ history: 1 });
+    let resumes = 0;
+    const connected = Object.assign(shared, { async resumeThread() { resumes++; } });
+    const controller = new BridgeController(() => active, new BridgeStore(), {
+      async listThreads() { return []; },
+      async hasThread() { return true; },
+    }, undefined, {
+      activateThread: async () => {},
+      sleep: async () => { active = connected; },
+      pollIntervalMs: 5, timeoutMs: 100,
+    });
+    await expect(controller.activateTask("history-thread")).resolves.toMatchObject({ ownerAvailable: true });
+    expect(resumes).toBe(1);
+  });
+
   it("rejects an unknown historical task before invoking the Desktop deep link", async () => {
     const activated: string[] = [];
     const controller = new BridgeController(

@@ -54,7 +54,7 @@ New-NetFirewallRule -DisplayName "Codex Remote Bridge" -Direction Inbound -Proto
 - `GET /v1/tasks/:id/workspace-files`：列出当前任务工作目录的文件树数据；目录行使用 `isDirectory`，文件的 `attachable` 字段标记是否可以作为附件导入。
 - `POST /v1/tasks/:id/workspace-attachments`：把选中的工作区文件复制成设备隔离附件。
 - `POST /v1/tasks`：安全创建并交给 Codex Desktop 接管的新任务。
-- `POST /v1/tasks/:id/activate`：验证历史任务后，通过 Windows 深链让 Codex Desktop 载入并接管。
+- `POST /v1/tasks/:id/activate`：验证历史任务后，在已连接的桌面 App Server 上恢复对话。旧版 IPC 使用 Windows 深链。
 - `GET /v1/capabilities`、`GET /v1/models`：功能开关和 Desktop 动态模型列表。
 - `PATCH /v1/tasks/:id/settings`：更新下一轮使用的模型和推理强度。
 - `GET /v1/tasks/:id/diff`：按轮次和文件读取完整 unified diff。
@@ -91,7 +91,7 @@ npm run check
 npm run build
 ```
 
-常驻 `app-server` 只用于读取任务目录和历史；所有实际用户任务写操作都必须先通过 `thread-owner-discovery` 找到当前 Codex Desktop owner。手机主动打开历史任务时，Bridge 只允许为目录中已存在的 thread ID 生成 `codex://threads/:id` 深链，并等待 Desktop owner；不接受任意 URL。Bridge 每次激活时都通过 `Get-AppxPackageManifest` 读取当前 Codex Desktop 清单声明的主程序（当前版本为 `ChatGPT.exe`），不写死桌面版本号或入口文件名；定位或直接启动失败时才回退到 Windows 的 `codex://` 协议处理器。创建任务时，一次性 helper 只生成并回滚引导轮次，确认留下零轮次任务后立即退出；用户提示词只会在 Desktop 接管后通过 IPC 发送。
+目录查询进程只用于读取任务目录和历史。共享桌面模式在已连接的桌面 App Server 上按 ID 恢复已验证的历史任务，恢复时不发送消息或修改权限。以下为旧版 IPC 模式的流程。所有实际用户任务写操作都必须先通过 `thread-owner-discovery` 找到当前 Codex Desktop owner。手机主动打开历史任务时，Bridge 只允许为目录中已存在的 thread ID 生成 `codex://threads/:id` 深链，并等待 Desktop owner；不接受任意 URL。Bridge 每次激活时都通过 `Get-AppxPackageManifest` 读取当前 Codex Desktop 清单声明的主程序（当前版本为 `ChatGPT.exe`），不写死桌面版本号或入口文件名；定位或直接启动失败时才回退到 Windows 的 `codex://` 协议处理器。创建任务时，一次性 helper 只生成并回滚引导轮次，确认留下零轮次任务后立即退出；用户提示词只会在 Desktop 接管后通过 IPC 发送。
 
 已知协议版本记录在 `src/ipc/adapter.ts`。桌面包或内嵌 CLI 升级后，Bridge 会继续尝试已知协议；版本不同只产生诊断告警，不会整体切成只读。未知版本的 stream 若仍符合已知结构会继续同步，具体操作若被新版协议拒绝则只向客户端返回该操作错误。升级后仍应尽快重新验证并更新版本常量。
 

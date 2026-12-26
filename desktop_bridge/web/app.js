@@ -1,5 +1,5 @@
 import { api, pair, restore, forget, upload } from "./api.js";
-import { readLatest } from "./history.js";
+import { activateHistory, readLatest } from "./history.js";
 import { $, action, button, node, notice, report, sheet, timeline, clearMedia, approvalDialog } from "./view.js";
 
 const host = location.hostname.split(".")[0];
@@ -116,7 +116,9 @@ function renderHistory(c, prepend = false) {
 
 async function detail(c, sync = false) {
   if (c.loadingHistory) return c.loadingHistory;
-  const load = loadDetail(c, sync);
+  const load = loadDetail(c, sync).then(async () => {
+    if (sync && current === c && !c.ready) await activate(c);
+  });
   if (!sync) return load;
   c.loadingHistory = load;
   try { await load; }
@@ -131,6 +133,10 @@ async function loadDetail(c, sync) {
   ]);
   if (current !== c || c.request !== request) return;
   if (incomplete) notice("历史同步未完成，点右上角刷新重试。");
+  applyDetail(c, task, queue, sync);
+}
+
+function applyDetail(c, task, queue, sync) {
   const changed = sync || !c.loaded || task.revision !== c.task.revision || task.items.length !== c.task.items.length;
   if (!c.older.length) c.cursor = task.historyCursor;
   else if (changed) {
@@ -141,6 +147,10 @@ async function loadDetail(c, sync) {
   c.queue = queue;
   c.loaded = true;
   c.ready = task.revision > 0;
+  if (c.ready && c.waiting) {
+    c.waiting = false;
+    notice();
+  }
   $("title").textContent = task.title;
   if (changed) renderHistory(c);
   controls(c);
@@ -159,16 +169,24 @@ async function openTask(task) {
   $("history").replaceChildren(node("p", "正在载入对话…", "empty"));
   controls(c);
   await detail(c, true);
-  if (current !== c || c.ready) return;
+}
+
+async function activate(c) {
+  c.waiting = true;
   notice("正在请求电脑载入对话…");
   try {
-    await api(c.path + "/activate", "POST", { idempotencyKey: uuid() });
+    const task = await activateHistory(api, c.path, () => current === c);
+    if (!task || current !== c) return;
+    const queue = capabilities.queue ? await api(c.path + "/queue").then(r => r.queue).catch(() => null) : null;
     if (current !== c) return;
-    c.ready = true;
-    notice();
-    await detail(c, true);
-  } catch {
-    if (current === c && !c.ready) notice("历史任务暂时只读，请在电脑打开该任务后刷新。");
+    applyDetail(c, task, queue, true);
+  } catch (error) {
+    if (current !== c || c.ready) return;
+    const reason = error.message === "task-activation-unavailable" || error.message === "desktop-app-server-unavailable" ||
+        error.message.startsWith("task-owner-handoff-timeout")
+      ? "请确认电脑端管理器显示“已连接 · App Server”。"
+      : error.message === "task-detail-not-found" ? "电脑端找不到这条对话。" : "尚未接入这条对话。";
+    notice(reason + "当前只读，点右上角刷新可重新载入。");
   }
 }
 

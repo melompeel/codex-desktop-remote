@@ -55,6 +55,7 @@ export interface CodexControlPort {
     installed: string | null;
   };
   discoverOwner(threadId: string): Promise<string>;
+  resumeThread?(threadId: string): Promise<void>;
   loadHistory(threadId: string): Promise<IpcFrame>;
   prepareHistoryPage?(threadId: string, page: TimelinePageOptions): Promise<boolean>;
   startTurn(
@@ -231,7 +232,7 @@ export class BridgeController {
       writable: this.control.writable,
       taskCreation: this.control.writable && Boolean(this.taskCreator),
       taskActivation: this.control.writable && Boolean(
-        this.activateThread && (this.catalog?.hasThread || this.catalog?.readThread),
+        (this.control.resumeThread || this.activateThread) && (this.catalog?.hasThread || this.catalog?.readThread),
       ),
       deliveries: this.control.setQueuedFollowUps ? ["auto", "start", "steer", "queue"] : ["auto", "start", "steer"],
       queue: Boolean(this.control.setQueuedFollowUps),
@@ -471,7 +472,7 @@ export class BridgeController {
     }
     if (
       !this.control.writable ||
-      !this.activateThread ||
+      (!this.control.resumeThread && !this.activateThread) ||
       (!this.catalog?.hasThread && !this.catalog?.readThread)
     ) {
       throw new Error("task-activation-unavailable");
@@ -739,7 +740,7 @@ export class BridgeController {
     }
   }
 
-  private async waitForDesktopOwner(threadId: string): Promise<void> {
+  private async waitForDesktopOwner(threadId: string, resumeOnConnect = false): Promise<void> {
     const attempts = Math.max(
       1,
       Math.ceil(this.ownerHandoffTimeoutMs / this.ownerHandoffPollIntervalMs),
@@ -749,9 +750,16 @@ export class BridgeController {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) break;
+      const control = this.control;
+      // The deep link may have started Desktop with an empty home screen.
+      if (resumeOnConnect && control.resumeThread) {
+        resumeOnConnect = false;
+        await withTimeout(control.resumeThread(threadId), remainingMs, "desktop-owner-discovery-timeout");
+        continue;
+      }
       try {
         await withTimeout(
-          this.control.discoverOwner(threadId),
+          control.discoverOwner(threadId),
           remainingMs,
           "desktop-owner-discovery-timeout",
         );
@@ -779,8 +787,22 @@ export class BridgeController {
     if (!exists) throw new Error("task-detail-not-found");
     this.store.appendEvent("task.activation_requested", {}, threadId);
     try {
-      await this.activateThread!(threadId);
-      await this.waitForDesktopOwner(threadId);
+      // Rejoin the Desktop's own server. A successful OS launch only means the
+      // URL was delivered, not that Desktop will reload a cached conversation.
+      const control = this.control;
+      if (control.resumeThread) {
+        try {
+          await control.resumeThread(threadId);
+        } catch (error) {
+          if (!this.activateThread || control !== this.control ||
+              !["desktop-method-not-found", "desktop-app-server-request-failed"].includes(errorMessage(error)))
+            throw error;
+          await this.activateThread(threadId);
+        }
+      } else {
+        await this.activateThread!(threadId);
+      }
+      await this.waitForDesktopOwner(threadId, !control.resumeThread);
       this.followInBackground(threadId);
       const result = { ownerAvailable: true, alreadyOpen: false } as const;
       this.store.appendEvent("task.activated", result, threadId);

@@ -67,6 +67,23 @@ describe("Shared Desktop App Server", () => {
     return { shared, store, url: await shared.listen() };
   }
 
+  it("makes a historical task writable when the Desktop window does not reload the thread", async () => {
+    const { shared, store, url } = await setup();
+    const desktop = new WebSocket(url);
+    sockets.push(desktop);
+    await once(desktop, "open");
+    desktop.send(JSON.stringify({ id: 1, method: "initialize", params: {} }));
+    await vi.waitFor(() => expect(shared.writable).toBe(true));
+    const bridge = new BridgeController(shared, store, {
+      async listThreads() { return []; },
+      async readThread(id) { return { id, status: "idle", turns: [] }; },
+    }, undefined, { activateThread: async () => {}, timeoutMs: 100, pollIntervalMs: 10 });
+    expect((await bridge.getTaskDetail("thread-1")).revision).toBe(0);
+    await bridge.activateTask("thread-1");
+    expect((await bridge.getTaskDetail("thread-1")).revision).toBeGreaterThan(0);
+    await expect(bridge.sendMessage("thread-1", "test")).resolves.toMatchObject({ delivery: "start" });
+  });
+
   it("uses one server session for the Desktop and authenticated Bridge operations", async () => {
     const { shared, store, url } = await setup();
     const desktop = new WebSocket(url);
@@ -284,6 +301,35 @@ describe("Shared Desktop App Server", () => {
       await rmdir(directory);
     }
   }, 12_000);
+
+  it("resumes a known native thread once on the same connection and loads only its latest page", async () => {
+    const { shared, store, url } = await setup();
+    const relay = new WebSocket(url + "/native");
+    sockets.push(relay);
+    const calls: string[] = [];
+    const activateThread = vi.fn(async () => {});
+    const bridge = new BridgeController(shared, store, {
+      async listThreads() { return []; },
+      async hasThread(id) { return id === "large"; },
+    }, undefined, { activateThread, timeoutMs: 100, pollIntervalMs: 10 });
+    relay.on("message", data => {
+      const { id, method, params } = JSON.parse(data.toString());
+      calls.push(method);
+      if (method === "thread/resume") expect(params).toEqual({ threadId: "large", excludeTurns: true });
+      const result = method === "thread/resume"
+        ? { thread: { id: "large", status: { type: "idle" }, turns: [] } }
+        : { data: [{ turnId: "t", item: { id: "i", type: "agentMessage", text: "latest" } }] };
+      relay.send(JSON.stringify({ kind: "server", raw: JSON.stringify({ id, result }) }));
+    });
+    await once(relay, "open");
+    relay.send(JSON.stringify({ kind: "hello", ready: true, threads: [] }));
+    await vi.waitFor(() => expect(shared.writable).toBe(true));
+    await expect(bridge.activateTask("unknown")).rejects.toThrow("task-detail-not-found");
+    await Promise.all([bridge.activateTask("large"), bridge.activateTask("large")]);
+    expect((await bridge.getTaskDetail("large")).items[0]?.text).toBe("latest");
+    expect(calls).toEqual(["thread/resume", "thread/items/list"]);
+    expect(activateThread).not.toHaveBeenCalled();
+  });
 
   it("restores native threads without replaying full rollouts or blocking readiness", async () => {
     const { shared, url } = await setup();

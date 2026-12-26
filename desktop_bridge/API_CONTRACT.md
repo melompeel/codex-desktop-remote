@@ -102,8 +102,11 @@ Task summaries also include `updatedAt` in Unix milliseconds when the Desktop
 provides it, allowing clients to detect work completed while disconnected.
 
 `POST /v1/tasks/:threadId/activate` accepts a stable `idempotencyKey`. The Bridge first
-confirms that the task exists in the local catalog, opens only the validated
-`codex://threads/:threadId` deep link, and waits for Codex Desktop to become owner.
+confirms that the task exists in the local catalog. It resumes the thread on the
+connected Desktop App Server by ID, without sending a turn or changing permissions.
+Older transports use the validated `codex://threads/:threadId` deep link.
+If Desktop connects during launch, the Bridge can resume the thread on that connection.
+The client must wait for a live revision before enabling input.
 Concurrent activation attempts for the same task are coalesced. A successful response is:
 
 ```json
